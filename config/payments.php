@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\Payments\Gateways\BriGateway;
 use App\Services\Payments\Gateways\ManualTransferGateway;
 use App\Services\Payments\Gateways\XenditGateway;
 
@@ -17,6 +18,7 @@ return [
 
     'providers' => [
         'xendit' => XenditGateway::class,
+        'bri' => BriGateway::class,
         'manual' => ManualTransferGateway::class,
     ],
 
@@ -49,38 +51,37 @@ return [
 
     'methods' => [
 
-        // ---- Live -----------------------------------------------------------
+        // ---- Default checkout methods --------------------------------------
         [
             'code'         => 'qris',
             'name'         => 'QRIS',
             'description'  => 'Scan with GoPay, OVO, DANA, ShopeePay, or any mobile banking app.',
-            'provider'     => 'xendit',
+            'provider'     => env('PAYMENT_QRIS_PROVIDER', 'bri'),
             'type'         => 'qris',
             'channel_code' => 'QRIS',
             'logo_url'     => '/images/payments/qris.png',
             'fee_flat'     => 0,
-            'fee_percent'  => 0.7,
+            'fee_percent'  => (float) env('PAYMENT_QRIS_FEE_PERCENT', 0.7),
             'min_amount'   => 1_000,
             'max_amount'   => 10_000_000,
-            'enabled'      => true,
+            'enabled'      => (bool) env('PAYMENT_QRIS_ENABLED', true),
         ],
 
-        // ---- Scaffolded, not yet live ---------------------------------------
-        // Flip `enabled` once the channel is activated on the provider side.
         [
             'code'         => 'bri_va',
             'name'         => 'Bank BRI Virtual Account',
             'description'  => 'Pay via BRI ATM, BRImo, or internet banking.',
-            'provider'     => 'xendit',
+            'provider'     => env('PAYMENT_BRI_VA_PROVIDER', 'bri'),
             'type'         => 'virtual_account',
             'channel_code' => 'BRI_VIRTUAL_ACCOUNT',
             'logo_url'     => '/images/payments/bri.png',
-            'fee_flat'     => 4_000,
+            'fee_flat'     => (int) env('PAYMENT_BRI_VA_FEE_FLAT', 4_000),
             'fee_percent'  => 0,
             'min_amount'   => 10_000,
             'max_amount'   => 50_000_000,
-            'enabled'      => false,
+            'enabled'      => (bool) env('PAYMENT_BRI_VA_ENABLED', true),
         ],
+        // ---- Optional methods ----------------------------------------------
         [
             'code'         => 'mandiri_va',
             'name'         => 'Bank Mandiri Virtual Account',

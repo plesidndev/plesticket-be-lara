@@ -32,7 +32,7 @@ class PaymentMethodSwitchTest extends TestCase
 
         // Turn on BRI VA so a switch has somewhere to go.
         $methods = collect(config('payments.methods'))
-            ->map(fn(array $m) => $m['code'] === 'bri_va' ? array_merge($m, ['enabled' => true]) : $m)
+            ->map(fn(array $m) => in_array($m['code'], ['qris', 'bri_va'], true) ? array_merge($m, ['provider' => 'xendit', 'enabled' => true]) : $m)
             ->all();
         config()->set('payments.methods', $methods);
 

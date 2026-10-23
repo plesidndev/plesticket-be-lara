@@ -1,5 +1,11 @@
 # Build the Plesticket checkout payment flow
 
+Direct BRIAPI is the default provider for QRIS and BRIVA;
+see [BRI payment setup](bri-payments.md). The method codes and checkout endpoints
+remain the same; the response provider may be `bri` or `xendit`. A BRI 502 may
+represent an uncertain bank result: show the server message and keep polling
+the existing payment rather than automatically creating another charge.
+
 Implement the payment step of checkout against the Plesticket API. The backend is
 done — you are building UI only. Do not build any webhook, callback, or
 gateway-facing code: payment confirmation arrives server-side and the client
@@ -90,9 +96,9 @@ regroup client-side.
 
 Notes:
 
-- **Only enabled methods are returned.** Today that is QRIS alone. Bank BRI and
-  Mandiri are configured but switched off, and will appear in this same shape
-  when they go live — so drive the UI entirely off this response. Never hardcode
+- **Only enabled methods are returned.** QRIS and BRI VA are enabled by default;
+  Mandiri is configured but switched off, and will appear in this same shape
+  when enabled — so drive the UI entirely off this response. Never hardcode
   a method list, and make sure a single-method response doesn't look broken.
 - `code` is what you send back in step 3. Everything else is display data.
 - `logo_url` is absolute and may 404 while artwork is pending — render a

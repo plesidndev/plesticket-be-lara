@@ -11,12 +11,14 @@ namespace App\Enums;
 enum PaymentProvider: string
 {
     case Xendit = 'xendit';
+    case Bri = 'bri';
     case Manual = 'manual';
 
     public function label(): string
     {
         return match($this) {
             self::Xendit => 'Xendit',
+            self::Bri => 'BRIAPI',
             self::Manual => 'Manual Verification',
         };
     }

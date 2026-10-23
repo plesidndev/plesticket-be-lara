@@ -209,6 +209,13 @@ Route::middleware('auth:api')->prefix('orders')->group(function () {
 // Payment gateway callbacks — no auth: verified by provider callback token.
 Route::post('/webhooks/xendit', XenditWebhookController::class);
 
+// Register these full public URLs with BRI; the signature includes /api.
+Route::prefix('webhooks/bri')->group(function () {
+    Route::post('/snap/v1.0/access-token/b2b', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'token'])->middleware('throttle:60,1');
+    Route::post('/snap/v1.0/transfer-va/notify-payment-intrabank', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'briva']);
+    Route::post('/v1.0/qr-dynamic/qr-mpm-notify', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'qris']);
+});
+
 // Talent categories — public master data backing the talent category field
 Route::get('/talent-categories', [TalentCategoryController::class, 'index']);
 

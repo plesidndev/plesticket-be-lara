@@ -126,7 +126,9 @@ class AdminOperationsController extends Controller
         ]);
 
         try {
-            $outcome = $payments->applyWebhook($event);
+            $outcome = $original->provider === \App\Enums\PaymentProvider::Bri
+                ? app(\App\Services\Payments\BriSettlementService::class)->apply($event)
+                : $payments->applyWebhook($event);
         } catch (Throwable $exception) {
             $replay->update(['status' => WebhookDeliveryStatus::Failed, 'error' => $exception->getMessage(), 'processed_at' => now()]);
             $audit->record('webhook.replayed', 'webhook_delivery', $original->id, $original->reference_id, ['outcome' => 'failed']);

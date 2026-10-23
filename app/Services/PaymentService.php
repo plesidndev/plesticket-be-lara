@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\OrderStatus;
+use App\Enums\PaymentProvider;
 use App\Enums\WebhookDeliveryStatus;
 use App\Enums\PaymentStatus;
 use App\Models\Order;
@@ -13,6 +14,7 @@ use App\Services\Payments\PaymentGatewayManager;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentMethodCatalog;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -42,6 +44,22 @@ class PaymentService
      */
     public function createForOrder(string $orderNumber, int $buyerId, string $methodCode): Payment
     {
+        if ($this->catalog->find($methodCode)?->provider !== PaymentProvider::Bri) {
+            return $this->createForOrderUnlocked($orderNumber, $buyerId, $methodCode);
+        }
+
+        // Keep the lock outside a database transaction: bank requests must not
+        // roll back the persistent identifiers used for timeout reconciliation.
+        try {
+            return Cache::lock('bri:checkout:'.$orderNumber, max(120, (int) config('bri.timeout', 9) * 4 + 30))
+                ->block(10, fn () => $this->createForOrderUnlocked($orderNumber, $buyerId, $methodCode));
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            throw new PaymentGatewayException('Another checkout request is processing. Please try again shortly.');
+        }
+    }
+
+    private function createForOrderUnlocked(string $orderNumber, int $buyerId, string $methodCode): Payment
+    {
         $order = $this->orders->findByOrderNumber($orderNumber, $buyerId);
 
         // Throws if already paid/cancelled, and expires a lapsed order.
@@ -52,6 +70,9 @@ class PaymentService
         $existing = $this->payments->findActiveForOrder($order->id);
 
         if ($existing) {
+            if (($existing->provider_payload['uncertain'] ?? false) === true) {
+                throw new PaymentGatewayException('Payment status at BRI is uncertain. Reconcile this attempt before creating another charge.');
+            }
             // Same method: hand back the live instruction rather than charging
             // twice — a buyer refreshing checkout must not get a second QR.
             if ($existing->method_code === $method->code) {
@@ -135,12 +156,17 @@ class PaymentService
         try {
             $result = $this->gateways->for($method->provider)->createCharge($payment, $method);
         } catch (PaymentGatewayException $e) {
-            // A charge without provider instructions cannot be reused. Keep the
-            // order reservation, but retire this attempt so the buyer can retry
-            // through POST /orders/{orderNumber}/payments.
+            // A fast bank callback may have settled the payment before a
+            // delayed create response failed. Never demote that confirmation.
+            $current = $payment->fresh();
+            if ($current?->status === PaymentStatus::Paid) {
+                return $current;
+            }
+            // Definite failures can be retried. Uncertain bank responses retain
+            // the attempt and its identifiers until reconciliation succeeds.
             $this->payments->update($payment, [
-                'status' => PaymentStatus::Failed,
-                'provider_payload' => $e->context,
+                'status' => ($e->context['uncertain'] ?? false) ? PaymentStatus::Pending : PaymentStatus::Failed,
+                'provider_payload' => array_merge($payment->provider_payload ?? [], ['uncertain' => false], $e->context),
             ]);
 
             throw $e;

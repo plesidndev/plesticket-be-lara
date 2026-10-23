@@ -22,6 +22,16 @@ class PaymentCheckoutTest extends TestCase
     {
         parent::setUp();
 
+        // This suite exercises the optional Xendit configuration.
+        config()->set('payments.methods', collect(config('payments.methods'))->map(function (array $method) {
+            if (in_array($method['code'], ['qris', 'bri_va'], true)) {
+                $method['provider'] = 'xendit';
+                $method['enabled'] = $method['code'] === 'qris';
+            }
+
+            return $method;
+        })->all());
+
         config()->set('services.xendit.secret_key', 'xnd_test_key');
         config()->set('services.xendit.callback_token', 'test-callback-token');
 
