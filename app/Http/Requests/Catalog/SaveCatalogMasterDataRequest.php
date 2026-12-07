@@ -23,7 +23,7 @@ class SaveCatalogMasterDataRequest extends FormRequest
         };
 
         return [
-            'code' => [$updating ? 'prohibited' : 'required', 'string', 'max:40', $codeRule],
+            'code' => [$updating ? 'prohibited' : (in_array($this->route('masterType'), ['territories', 'timezones'], true) ? 'required' : 'sometimes'), 'string', 'max:40', $codeRule],
             'name' => [$updating ? 'sometimes' : 'required', 'string', 'max:100'],
             'is_active' => ['sometimes', 'boolean'],
             'supported_types' => [$this->route('masterType') === 'dsps' ? ($updating ? 'sometimes' : 'required') : 'prohibited', 'array', 'min:1', 'max:2'],

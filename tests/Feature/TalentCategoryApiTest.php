@@ -67,6 +67,18 @@ class TalentCategoryApiTest extends TestCase
         $this->assertDatabaseHas('talent_categories', ['code' => 'magician']);
     }
 
+    public function test_talent_category_codes_are_generated_with_collision_suffixes_and_kept_on_rename(): void
+    {
+        foreach ([['Live DJ', 'live_dj'], ['Live-DJ', 'live_dj_2']] as [$name, $code]) {
+            $this->actingAs($this->admin, 'api')->postJson('/api/admin/talent-categories', ['name' => $name])
+                ->assertCreated()->assertJsonPath('data.code', $code);
+            $this->assertDatabaseHas('talent_categories', ['code' => $code, 'name' => $name]);
+        }
+        $this->patchJson('/api/admin/talent-categories/live_dj', ['name' => 'Live Performance'])
+            ->assertOk()->assertJsonPath('data.code', 'live_dj');
+        $this->assertDatabaseHas('talent_categories', ['code' => 'live_dj', 'name' => 'Live Performance']);
+    }
+
     public function test_creating_rejects_a_malformed_code_and_a_duplicate_name(): void
     {
         $this->actingAs($this->admin, 'api')->postJson('/api/admin/talent-categories', ['code' => 'Not A Code', 'name' => 'Nope'])

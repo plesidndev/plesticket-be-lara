@@ -4,6 +4,7 @@ namespace App\Services\Catalog;
 
 use App\Models\CatalogMasterEntry;
 use App\Repositories\Contracts\CatalogMasterDataRepositoryInterface;
+use App\Services\MasterDataCode;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
@@ -51,6 +52,9 @@ class CatalogMasterDataService
         $entry = $code !== null ? $this->masters->find($type, $code) : null;
         if (isset($data['name']) && $this->masters->nameExists($type, $data['name'], $code)) {
             throw ValidationException::withMessages(['name' => 'This name already exists.']);
+        }
+        if (! $entry && ! isset($data['code'])) {
+            $data['code'] = MasterDataCode::generate($data['name'], $this->list($type, false)->pluck('code')->all());
         }
         try {
             return $entry ? $this->masters->update($entry, $data) : $this->masters->create($type, $data);

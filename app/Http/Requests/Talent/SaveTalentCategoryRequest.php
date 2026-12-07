@@ -18,7 +18,7 @@ class SaveTalentCategoryRequest extends FormRequest
         $updating = $this->route('code') !== null;
 
         return [
-            'code' => [$updating ? 'prohibited' : 'required', 'string', 'max:40', 'regex:/\A[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*\z/'],
+            'code' => [$updating ? 'prohibited' : 'sometimes', 'string', 'max:40', 'regex:/\A[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*\z/'],
             'name' => [$updating ? 'sometimes' : 'required', 'string', 'max:100'],
             'is_active' => ['sometimes', 'boolean'],
             'sort_order' => ['sometimes', 'integer', 'between:0,100000'],

@@ -323,6 +323,38 @@ class CatalogApiTest extends TestCase
             ->assertJsonFragment(['field' => 'metadata.primary_genre', 'code' => 'pop', 'name' => 'Pop']);
     }
 
+    public function test_catalog_master_codes_are_generated_from_names_and_remain_permanent(): void
+    {
+        foreach (['genres', 'languages', 'labels', 'dsps'] as $type) {
+            $extra = $type === 'dsps' ? ['supported_types' => ['music']] : [];
+            $this->actingAs($this->admin, 'api')->postJson('/api/admin/catalog/'.$type, ['name' => 'Café Indie'] + $extra)
+                ->assertCreated()->assertJsonPath('data.code', 'cafe_indie');
+            $this->assertDatabaseHas('catalog_'.$type, ['code' => 'cafe_indie', 'name' => 'Café Indie']);
+            $this->patchJson('/api/admin/catalog/'.$type.'/cafe_indie', ['name' => 'Indie Updated'])
+                ->assertOk()->assertJsonPath('data.code', 'cafe_indie');
+        }
+    }
+
+    public function test_generated_codes_handle_collisions_numbers_and_long_names(): void
+    {
+        foreach ([['R&B', 'rb'], ['RB', 'rb_2'], ['123 Music', 'entry_123_music'], [str_repeat('a', 100), str_repeat('a', 40)], [str_repeat('a', 99).'b', str_repeat('a', 38).'_2'], ['音楽', 'entry']] as [$name, $code]) {
+            $this->actingAs($this->admin, 'api')->postJson('/api/admin/catalog/genres', ['name' => $name])
+                ->assertCreated()->assertJsonPath('data.code', $code);
+            $this->assertDatabaseHas('catalog_genres', ['code' => $code, 'name' => $name]);
+        }
+        $this->postJson('/api/admin/catalog/genres', ['name' => 'RB'])->assertUnprocessable()->assertJsonValidationErrors('name');
+    }
+
+    public function test_admin_master_choices_keep_canonical_territory_and_timezone_codes(): void
+    {
+        $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/territories')->assertOk()
+            ->assertJsonFragment(['code' => 'ID', 'name' => 'Indonesia'])->assertJsonCount(250, 'code_options');
+        $zones = $this->getJson('/api/admin/catalog/timezones')->assertOk()->json('code_options');
+        $this->assertContains(['code' => 'Asia/Jakarta', 'name' => 'Asia/Jakarta'], $zones);
+        $this->postJson('/api/admin/catalog/territories', ['name' => 'Indonesia'])->assertUnprocessable()->assertJsonValidationErrors('code');
+        $this->postJson('/api/admin/catalog/timezones', ['name' => 'Asia/Jakarta'])->assertUnprocessable()->assertJsonValidationErrors('code');
+    }
+
     public function test_master_data_management_requires_admin_and_preserves_codes_and_seed_overrides(): void
     {
         $this->actingAs($this->artist, 'api')->getJson('/api/admin/catalog/languages')->assertForbidden();

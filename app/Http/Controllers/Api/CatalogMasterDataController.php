@@ -7,6 +7,7 @@ use App\Http\Requests\Catalog\SaveCatalogMasterDataRequest;
 use App\Http\Requests\Catalog\UploadCatalogDspLogoRequest;
 use App\Http\Resources\CatalogMasterDataResource;
 use App\Services\Catalog\CatalogMasterDataService;
+use App\Services\Catalog\CatalogTerritoryCodes;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 
@@ -28,7 +29,18 @@ class CatalogMasterDataController extends Controller
 
     public function adminIndex(string $masterType): JsonResponse
     {
-        return $this->success('Catalog master data retrieved.', CatalogMasterDataResource::collection($this->masters->list($masterType, false)));
+        $choices = match ($masterType) {
+            'territories' => CatalogTerritoryCodes::entries(),
+            'timezones' => array_combine(\DateTimeZone::listIdentifiers(\DateTimeZone::ALL), \DateTimeZone::listIdentifiers(\DateTimeZone::ALL)),
+            default => [],
+        };
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Catalog master data retrieved.',
+            'data' => CatalogMasterDataResource::collection($this->masters->list($masterType, false)),
+            'code_options' => collect($choices)->map(fn (string $name, string $code): array => ['code' => $code, 'name' => $name])->values()->all(),
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     public function store(SaveCatalogMasterDataRequest $request, string $masterType): JsonResponse

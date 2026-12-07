@@ -23,6 +23,9 @@ class TalentCategoryService
         if (isset($data['name']) && $this->categories->nameExists($data['name'], $code)) {
             throw ValidationException::withMessages(['name' => 'This name already exists.']);
         }
+        if (! $category && ! isset($data['code'])) {
+            $data['code'] = MasterDataCode::generate($data['name'], $this->list(false)->pluck('code')->all());
+        }
         try {
             return $category ? $this->categories->update($category, $data) : $this->categories->create($data);
         } catch (UniqueConstraintViolationException) {
