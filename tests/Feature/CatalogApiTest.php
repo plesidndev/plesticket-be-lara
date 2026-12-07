@@ -58,6 +58,22 @@ class CatalogApiTest extends TestCase
         $this->getJson("/api/catalog/releases/$id")->assertJsonPath('data.status', 'draft');
     }
 
+    public function test_an_empty_draft_retains_all_metadata_after_save_and_reopening(): void
+    {
+        $id = $this->draft()['id'];
+        $metadata = $this->metadata();
+        $metadata['primary_genre'] = 'pop';
+        $metadata['language'] = 'id';
+        $metadata['tracks'][0]['language'] = 'id';
+        $metadata['label'] = 'Ples Music';
+        $metadata['upc'] = '0123456789012';
+
+        $this->patchJson("/api/catalog/releases/$id", ['title' => 'Filled draft', 'metadata' => $metadata])
+            ->assertOk()->assertJsonPath('data.title', 'Filled draft')->assertJsonPath('data.metadata', $metadata);
+        $this->assertSame($metadata, CatalogRelease::findOrFail($id)->metadata);
+        $this->getJson("/api/catalog/releases/$id")->assertOk()->assertJsonPath('data.metadata', $metadata);
+    }
+
     public function test_drafts_reject_unknown_metadata_and_protected_attributes(): void
     {
         $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', [
