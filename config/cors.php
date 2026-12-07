@@ -8,6 +8,8 @@ return [
         'http://127.0.0.1:3000',
         'https://plesticket-fe.vercel.app',
         'https://plesticket-dev.vercel.app',
+        'https://plesticket.com',
+        'https://www.plesticket.com',
     ],
     'allowed_origins_patterns' => [],
     'allowed_headers' => ['*'],

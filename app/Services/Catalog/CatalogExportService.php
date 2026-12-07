@@ -70,7 +70,10 @@ class CatalogExportService
                 $name = preg_replace('/[^a-zA-Z0-9._-]/', '_', $entry['original_name']);
                 $zip->addFile($temporary, 'assets/'.$entry['id'].'-'.$name);
             }
-            $zip->addFromString('README.txt', "PlesConnect catalog submission v{$version}\nUse metadata.csv for manual entry and metadata.json for structured reference.\nAsset filenames start with the asset ID listed in the metadata.\nThis export is a saved submission, not a live editable draft.\nConfirm audio/video technical specifications and rights before distribution.\n");
+            $reviewText = isset($snapshot['readiness_version'])
+                ? 'Audio technical headers and thresholds are checked at upload for new audio. Legacy audio may predate these checks. Video specifications, rights and cover licensing require human review.'
+                : 'Confirm audio/video technical specifications and rights before distribution.';
+            $zip->addFromString('README.txt', "PlesConnect catalog submission v{$version}\nUse metadata.csv for manual entry and metadata.json for structured reference.\nAsset filenames start with the asset ID listed in the metadata.\nThis export is a saved submission, not a live editable draft.\n{$reviewText}\n");
             if (! $zip->close()) {
                 throw new RuntimeException('Could not finish the export archive.');
             }

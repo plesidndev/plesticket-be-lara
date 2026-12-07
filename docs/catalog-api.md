@@ -8,7 +8,8 @@ distribution partner and record progress. No distributor API is called.
 
 All endpoints require `Authorization: Bearer <platform JWT>`.
 Customer endpoints require an active `users.is_plesconnect_user` account, regardless
-of `is_organizer`. Admin endpoints require an active `SUPER_ADMIN` account.
+of `is_organizer`. Admin endpoints require an active staff account with `catalog.view` permission
+(`SUPER_ADMIN` bypasses permission checks).
 Customer queries are owner-scoped, including files and historical submissions.
 Another customer's release/file returns 404. Inactive accounts receive 403.
 
@@ -63,11 +64,15 @@ the new asset ID. Other successful mutations return 200.
       "id": "5698fdb4-783a-4d67-80f6-90b4076f5a32",
       "title": "Langit Baru",
       "artists": [{"name": "Nama Artis", "role": "primary"}],
-      "contributors": [{"name": "Nama Penulis", "role": "songwriter"}],
+      "contributors": [{"name": "Nama Penulis", "role": "songwriter", "legal_name": "Nama Lengkap Penulis"}],
       "language": "id",
       "explicit": "no",
       "ai_usage": "none",
-      "instrumental": false
+      "instrumental": false,
+      "origin": "original",
+      "publishing": "none",
+      "contains_samples": false,
+      "is_remix": false
     }]
   }
 }
@@ -82,12 +87,22 @@ its audio using the same `track_id`. Removing a track retires its current audio.
 Submission requires all fields shown above except `label`. Each artist list needs
 a primary artist; each track needs a songwriter or composer. Artwork and audio
 for every track must be uploaded. Rights confirmation must be accepted.
-All selected assets must still exist in storage.
+All selected assets must still exist in storage. Each track also requires `origin`,
+`publishing`, `contains_samples`, and `is_remix`. Conditional rights declarations
+and writer/performer credit details below are required only at submit; incomplete
+drafts remain saveable.
+
+If `label` is absent, null, empty or whitespace on submit, it is saved as the first
+primary release artist's name in both metadata and the snapshot. The submitted
+activity's admin audit `context.label_defaulted` records whether this happened.
+A later resubmit uses the stored label unless the creator clears or replaces it.
 
 ## Music video differences
 
 Use `type: "music_video"`. Omit `release_type` and `tracks`. Supply
-`contributors`, `explicit`, `ai_usage`, and `instrumental` directly in metadata.
+`contributors`, `explicit`, `ai_usage`, `instrumental`, `origin`, `publishing`,
+`contains_samples`, and `is_remix` directly in metadata. The same conditional
+rights and contributor requirements apply.
 At least one songwriter or composer and a video file are required.
 Select destinations from `video_stores` in `/options`; music destinations are
 not accepted for video releases. Artwork is optional for video submissions.
@@ -114,8 +129,34 @@ These are PlesConnect declarations for admin review, not a promise of identical
 partner terminology.
 
 Artist roles: `primary`, `featured`. Contributor roles: `songwriter`, `composer`,
-`lyricist`, `producer`, `performer`; video release contributors also support `director`.
-People may include `spotify_url` and `apple_music_url` (HTTPS).
+`lyricist`, `producer`, `performer`, `remixer`, `arranger`, `mixing_engineer`,
+`mastering_engineer`; video release contributors also support `director`.
+Music release-level credits retain their existing `director` support for compatibility.
+People may include `spotify_url` and `apple_music_url` (HTTPS), `legal_name`
+(nullable string, max 255), and `instrument` (nullable string, max 100).
+On submit, every songwriter, composer or lyricist contributor requires a full
+`legal_name`; every performer requires `instrument`, including optional release
+contributors. `name` remains the display/credit name. Instrument is free text;
+`performer_instruments` in `/options` supplies suggestions.
+
+Track fields (direct metadata fields for video):
+
+| Field | Values / requirement at submit |
+|---|---|
+| `origin` | Required: `original`, `cover`, `public_domain` |
+| `original_artist`, `original_title` | Nullable strings, max 255; required for covers |
+| `cover_license_confirmed` | Boolean; must be true for covers |
+| `publishing` | Required: `none` (no publisher and no writer administration), `self` (self-published), `publisher` |
+| `publisher_name` | Nullable string, max 255; required for `publisher` |
+| `contains_samples` | Required boolean |
+| `samples_cleared` | Boolean; must be true when samples are present |
+| `samples_note` | Optional nullable string, max 2000 |
+| `is_remix` | Required boolean; true requires a `remixer` in the same contributor list |
+
+For covers, songwriter/composer credits must name the original writers. Reviewers
+must verify this and the licensing evidence; a declaration does not establish rights.
+`/options` provides `origins`, labeled `publishing` entries (`value`, `label`),
+`artist_roles`, `contributor_roles`, and `video_contributor_roles`.
 Up to 100 tracks and 50 people per credits list are supported.
 
 ## Uploads and storage
@@ -131,9 +172,40 @@ file=<binary WAV or FLAC>
 
 Audio: WAV/FLAC, maximum 500 MiB by default. Video: MP4/MOV, maximum 2 GiB.
 Artwork: JPG/PNG, square, at least 3000×3000, maximum 35 MiB.
-The API checks detected MIME, extension, size, and artwork dimensions. Codec,
-bitrate, frame rate, duration, and creative/rights suitability are **manual review
-checks**, not automatically certified by accepting an upload.
+The API checks detected MIME, extension, size, and artwork dimensions. Artwork
+must be RGB JPEG (3 channels) or RGB/RGBA PNG (colour type 2/6). CMYK, greyscale,
+and palette images return a field-keyed 422 explaining the colour-space issue.
+
+Audio headers must declare PCM WAV or FLAC, at least 44,100 Hz, at least 16 bits,
+2 channels, and at least 1 second. WAV extensible PCM is supported. Limits live in
+`config/catalog.php` under `audio` and are returned in `/options` under
+`uploads.audio`, alongside the existing `extensions` and `max_kb` keys.
+Invalid headers and threshold failures return 422 under `errors.file`.
+Asset details and new submission manifests include nullable `technical`:
+`sample_rate`, `bit_depth`, `channels`, `duration_seconds`, `codec` (`pcm` or `flac`).
+These are header checks, not a full decode or certification of the media payload.
+Video codec, bitrate, frame rate and duration, plus creative suitability, rights,
+and cover licensing remain manual review checks.
+
+Music submission checks release type against configurable `catalog.release_types`,
+also exposed as `/options.release_type_rules`:
+
+- Single: 1–3 tracks, each <600 seconds, total <1800 seconds.
+- EP: 4–6 tracks, or 1–3 tracks with at least one ≥600 seconds; total <1800 seconds.
+- Album: at least 7 tracks or total ≥1800 seconds.
+
+Failures use `metadata.release_type` and report the rule and actual count/duration.
+If any track has legacy audio without technical data, this check is skipped.
+These thresholds and declarations are provisional PlesConnect defaults; confirm
+ONErpm's current requirements before shipping and document any deviations here.
+
+After migrating, `php artisan catalog:inspect-audio` backfills current audio with
+null `technical` using streamed temporary files (including remote private disks).
+Readable results are saved even below current thresholds, with violations logged
+and printed. Unreadable/missing files are logged and left null. No files are deleted
+or rejected; reruns skip already inspected assets. Existing submitted releases are
+not revalidated, and snapshots are never rewritten. New submissions include
+`readiness_version: 1`; older snapshots retain their previous export README.
 
 Uploading another file of the same kind/track replaces the current draft asset
 but retains the original for historical submissions. Asset paths and storage
@@ -176,7 +248,7 @@ Paths below are relative to `/api/admin/catalog/releases`.
 |---|---|---|
 | GET | `/` | Queue with customer filters plus `assigned_admin_id` |
 | GET | `/{id}` | Full detail, owner ID, assignment, internal distribution, audit, allowed transitions |
-| PATCH | `/{id}/assignment` | `assigned_admin_id`: active super-admin ID or null |
+| PATCH | `/{id}/assignment` | `assigned_admin_id`: active staff ID or null |
 | POST | `/{id}/status` | `status`, `version`, optional public `message`, `fields` |
 | POST | `/{id}/notes` | `message`: internal-only note |
 | PUT | `/{id}/distribution` | Save manual partner submission details |
@@ -187,7 +259,7 @@ Paths below are relative to `/api/admin/catalog/releases`.
 
 Status, distribution, and store updates require the current submission `version`;
 a stale version returns 409. Invalid transitions also return 409.
-Assignment is for team coordination; any active super admin can operate a release.
+Assignment is for team coordination; any active staff account with `catalog.view` can operate a release.
 Customers cannot filter by internal assignment.
 
 Correction example:
@@ -253,7 +325,7 @@ rebuild the container to apply those settings. Ensure the Docker PHP version als
 meets the installed Composer platform requirements before deploying.
 
 The initial API uses direct uploads and synchronous exports. It does not yet offer
-resumable uploads, automatic transcoding/technical media inspection, external status
+resumable uploads, automatic transcoding/video inspection, external status
 sync, royalty accounting, payouts, or takedown execution. Plan temporary storage and
 proxy timeouts for large video exports. Media is retained for submission history;
 retention and storage quotas should be defined operationally.
@@ -281,7 +353,7 @@ Lists return active entries ordered by `sort_order`, then `name`. Example:
 {"status":"success","message":"Catalog master data retrieved.","data":[{"code":"pop","name":"Pop","is_active":true,"sort_order":0}]}
 ```
 
-Admin management (active SUPER_ADMIN):
+Admin management (active staff with `catalog.view`):
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -327,7 +399,7 @@ selection, not a country code. Dropdown entries include `code`, `name`,
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/catalog/territories` | Active territory dropdown (PlesConnect account) |
-| GET | `/api/admin/catalog/territories` | All territories, including inactive (SUPER_ADMIN) |
+| GET | `/api/admin/catalog/territories` | All territories, including inactive (staff with `catalog.view`) |
 | POST | `/api/admin/catalog/territories` | Add a missing entry using a code recognized by the bundled dataset |
 | PATCH | `/api/admin/catalog/territories/{code}` | Rename, reorder, or activate/deactivate |
 
@@ -363,7 +435,7 @@ readable names such as `Asia / Jakarta`; UTC sorts first by default.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/catalog/timezones` | Active timezone dropdown (PlesConnect account) |
-| GET | `/api/admin/catalog/timezones` | All timezones, including inactive (SUPER_ADMIN) |
+| GET | `/api/admin/catalog/timezones` | All timezones, including inactive (staff with `catalog.view`) |
 | POST | `/api/admin/catalog/timezones` | Add a missing identifier recognized by the PHP runtime |
 | PATCH | `/api/admin/catalog/timezones/{code}` | Rename, reorder, or activate/deactivate |
 
@@ -411,7 +483,7 @@ Logos are initially null until an admin uploads the image.
 | PATCH | `/api/admin/catalog/dsps/{code}` | Update name, supported types, status, or order |
 | POST | `/api/admin/catalog/dsps/{code}/logo` | Upload or replace logo |
 
-Admin routes require an active SUPER_ADMIN. Example create body:
+Admin routes require active staff with `catalog.view`. Example create body:
 
 ```json
 {

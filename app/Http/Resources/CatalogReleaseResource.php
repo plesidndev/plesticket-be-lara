@@ -18,7 +18,7 @@ class CatalogReleaseResource extends JsonResource
             'submitted_at' => $this->submitted_at?->toIso8601String(),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
-            'assets' => $this->whenLoaded('assets', fn () => $this->assets->map(fn ($asset) => $asset->only(['id', 'kind', 'track_id', 'original_name', 'mime_type', 'size', 'sha256']))),
+            'assets' => $this->whenLoaded('assets', fn () => $this->assets->map(fn ($asset) => $asset->only(['id', 'kind', 'track_id', 'original_name', 'mime_type', 'size', 'sha256', 'technical']))),
             'submission_versions' => $this->whenLoaded('submissions', fn () => $this->submissions->map(fn ($submission) => [
                 'version' => $submission->version, 'created_at' => $submission->created_at->toIso8601String(),
             ])),

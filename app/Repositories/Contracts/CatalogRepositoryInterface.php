@@ -7,9 +7,14 @@ use App\Models\CatalogRelease;
 use App\Models\CatalogSubmission;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
 
 interface CatalogRepositoryInterface
 {
+    public function uninspectedAudio(): LazyCollection;
+
+    public function saveTechnical(CatalogAsset $asset, array $technical): void;
+
     public function paginate(?int $ownerId, array $filters): LengthAwarePaginator;
 
     public function find(string $id, ?int $ownerId, bool $lock = false): CatalogRelease;

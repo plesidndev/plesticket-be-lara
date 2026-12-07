@@ -10,6 +10,7 @@ use App\Http\Requests\Catalog\SaveCatalogRequest;
 use App\Http\Resources\CatalogMasterDataResource;
 use App\Http\Resources\CatalogReleaseResource;
 use App\Services\Catalog\CatalogMasterDataService;
+use App\Services\Catalog\CatalogMetadataRules;
 use App\Services\Catalog\CatalogService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -36,8 +37,19 @@ class CatalogController extends Controller
             'territories' => CatalogMasterDataResource::collection($masters->list('territories')),
             'timezones' => CatalogMasterDataResource::collection($masters->list('timezones')),
             'ai_usage' => ['none', 'assisted', 'generated'], 'explicit' => ['no', 'yes', 'clean'],
+            'origins' => ['original', 'cover', 'public_domain'],
+            'publishing' => [
+                ['value' => 'none', 'label' => 'No publisher; writers do not administer publishing'],
+                ['value' => 'self', 'label' => 'Self-published; writers administer publishing'],
+                ['value' => 'publisher', 'label' => 'Represented by a publisher'],
+            ],
+            'artist_roles' => CatalogMetadataRules::ARTIST_ROLES,
+            'contributor_roles' => CatalogMetadataRules::CONTRIBUTOR_ROLES,
+            'video_contributor_roles' => CatalogMetadataRules::VIDEO_CONTRIBUTOR_ROLES,
+            'performer_instruments' => ['vocals', 'backing_vocals', 'guitar', 'bass', 'drums', 'keyboards', 'piano', 'synthesizer', 'strings', 'brass', 'percussion', 'programming'],
+            'release_type_rules' => config('catalog.release_types'),
             'uploads' => [
-                'audio' => ['extensions' => ['wav', 'flac'], 'max_kb' => config('catalog.max_audio_kb')],
+                'audio' => ['extensions' => ['wav', 'flac'], 'max_kb' => config('catalog.max_audio_kb'), ...config('catalog.audio')],
                 'video' => ['extensions' => ['mp4', 'mov'], 'max_kb' => config('catalog.max_video_kb')],
                 'artwork' => ['extensions' => ['jpg', 'jpeg', 'png'], 'max_kb' => config('catalog.max_artwork_kb'), 'min_pixels' => config('catalog.artwork_min_pixels'), 'square' => true],
             ],

@@ -2,8 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\CatalogAsset;
 use App\Models\CatalogDsp;
+use App\Models\CatalogRelease;
+use App\Models\CatalogSubmission;
 use App\Models\User;
+use App\Services\Catalog\CatalogExportService;
 use Database\Seeders\CatalogDspSeeder;
 use Database\Seeders\CatalogMasterDataSeeder;
 use Database\Seeders\CatalogTerritorySeeder;
@@ -12,6 +16,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Tests\Support\CatalogAudio;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -165,7 +170,7 @@ class CatalogApiTest extends TestCase
     {
         $metadata = $this->metadata();
         unset($metadata['tracks'], $metadata['release_type']);
-        $metadata += ['explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'none', 'contributors' => [['name' => 'Writer', 'role' => 'songwriter']]];
+        $metadata += ['origin' => 'original', 'publishing' => 'none', 'contains_samples' => false, 'is_remix' => false, 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'none', 'contributors' => [['name' => 'Writer', 'role' => 'songwriter', 'legal_name' => 'Writer Legal Name']]];
         $metadata['stores'] = ['apple_music_video'];
         $id = $this->draft($metadata, 'music_video')['id'];
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['assets.video']);
@@ -207,7 +212,11 @@ class CatalogApiTest extends TestCase
             $snapshot = json_decode($zip->getFromName('metadata.json'), true);
             $this->assertSame(1, $snapshot['version']);
             $this->assertSame('My release', $snapshot['title']);
-            $this->assertNotFalse($zip->getFromName('metadata.csv'));
+            $csv = $zip->getFromName('metadata.csv');
+            foreach (['metadata.tracks.0.origin', 'metadata.tracks.0.publishing', 'metadata.tracks.0.contributors.0.legal_name', 'technical.sample_rate'] as $field) {
+                $this->assertStringContainsString($field, $csv);
+            }
+            $this->assertStringContainsString('Audio technical headers', $zip->getFromName('README.txt'));
             foreach ($snapshot['assets'] as $asset) {
                 $contents = $zip->getFromName('assets/'.$asset['id'].'-'.$asset['original_name']);
                 $this->assertSame($asset['sha256'], hash('sha256', $contents));
@@ -422,6 +431,222 @@ class CatalogApiTest extends TestCase
         $this->assertDatabaseCount('catalog_labels', 0);
     }
 
+    public function test_new_metadata_is_optional_on_save_but_required_on_submit(): void
+    {
+        $metadata = $this->metadata();
+        foreach (['origin', 'publishing', 'contains_samples', 'is_remix'] as $key) {
+            unset($metadata['tracks'][0][$key]);
+        }
+        $metadata['contributors'] = [['name' => 'Legacy Director', 'role' => 'director']];
+        $id = $this->draft($metadata)['id'];
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
+            'metadata.tracks.0.origin', 'metadata.tracks.0.publishing', 'metadata.tracks.0.contains_samples', 'metadata.tracks.0.is_remix',
+        ]);
+    }
+
+    public function test_conditional_rights_and_credit_rules_only_block_submission(): void
+    {
+        $metadata = $this->metadata();
+        $metadata['tracks'][0] = array_replace($metadata['tracks'][0], [
+            'origin' => 'cover', 'publishing' => 'publisher', 'contains_samples' => true, 'is_remix' => true,
+            'contributors' => [['name' => 'Stage Name', 'role' => 'composer'], ['name' => 'Player', 'role' => 'performer']],
+        ]);
+        $metadata['contributors'] = [['name' => 'Release Writer', 'role' => 'lyricist'], ['name' => 'Release Player', 'role' => 'performer']];
+        $id = $this->completeDraft($metadata)['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
+            'metadata.tracks.0.original_artist', 'metadata.tracks.0.original_title', 'metadata.tracks.0.cover_license_confirmed',
+            'metadata.tracks.0.publisher_name', 'metadata.tracks.0.samples_cleared', 'metadata.tracks.0.contributors',
+            'metadata.tracks.0.contributors.0.legal_name', 'metadata.tracks.0.contributors.1.instrument',
+            'metadata.contributors.0.legal_name', 'metadata.contributors.1.instrument',
+        ]);
+        $metadata['tracks'][0] += ['original_artist' => 'Original Artist', 'original_title' => 'Original Song', 'cover_license_confirmed' => true, 'publisher_name' => 'Publisher', 'samples_cleared' => true];
+        $metadata['tracks'][0]['contributors'][0]['legal_name'] = 'Original Writer';
+        $metadata['tracks'][0]['contributors'][1]['instrument'] = 'guitar';
+        $metadata['tracks'][0]['contributors'][] = ['name' => 'Remixer', 'role' => 'remixer'];
+        $metadata['contributors'][0]['legal_name'] = 'Release Writer Legal Name';
+        $metadata['contributors'][1]['instrument'] = 'piano';
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+    }
+
+    public function test_label_fallback_and_audio_specs_are_frozen_in_submission(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk()->assertJsonPath('data.metadata.label', 'My Artist');
+        $snapshot = $this->getJson("/api/catalog/releases/$id/submissions/1")->json('data.snapshot');
+        $audio = collect($snapshot['assets'])->firstWhere('kind', 'audio');
+        $this->assertSame(44100, $audio['technical']['sample_rate']);
+        $this->assertSame(16, $audio['technical']['bit_depth']);
+        $this->assertSame('My Artist', $snapshot['metadata']['label']);
+        $this->actingAs($this->admin, 'api')->getJson("/api/admin/catalog/releases/$id")->assertOk()->assertJsonFragment(['label_defaulted' => true]);
+    }
+
+    public function test_audio_threshold_failures_do_not_replace_current_audio(): void
+    {
+        $release = $this->completeDraft();
+        $id = $release['id'];
+        $original = collect($release['assets'])->firstWhere('kind', 'audio')['id'];
+        foreach ([['rate' => 22050], ['bits' => 8], ['channels' => 1], ['seconds' => 0.5]] as $arguments) {
+            $file = UploadedFile::fake()->createWithContent('bad.wav', CatalogAudio::wav(...$arguments));
+            $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'audio', 'track_id' => $release['metadata']['tracks'][0]['id'], 'file' => $file])->assertUnprocessable()->assertJsonValidationErrors('file');
+        }
+        $this->assertDatabaseHas('catalog_assets', ['id' => $original, 'is_current' => true]);
+        $this->assertDatabaseCount('catalog_assets', 2);
+    }
+
+    public function test_release_type_rules_and_legacy_audio_exception(): void
+    {
+        foreach ([['single', 1, 60, true], ['single', 4, 60, false], ['single', 1, 600, false], ['ep', 4, 60, true], ['ep', 1, 600, true], ['ep', 3, 60, false], ['ep', 4, 450, false], ['album', 7, 60, true], ['album', 1, 1800, true], ['single', 4, null, true]] as [$type, $count, $duration, $valid]) {
+            $metadata = $this->metadata();
+            $track = $metadata['tracks'][0];
+            $metadata['release_type'] = $type;
+            $metadata['tracks'] = [];
+            for ($i = 0; $i < $count; $i++) {
+                $metadata['tracks'][] = array_replace($track, ['id' => (string) Str::uuid()]);
+            }
+            $release = $this->completeDraft($metadata);
+            $model = CatalogRelease::findOrFail($release['id']);
+            $audio = $model->assets()->where('kind', 'audio')->first();
+            $audio->update(['technical' => $duration === null ? null : array_replace($audio->technical, ['duration_seconds' => $duration])]);
+            foreach (array_slice($metadata['tracks'], 1) as $extra) {
+                $model->assets()->create(array_replace($audio->only(['kind', 'disk', 'path', 'original_name', 'mime_type', 'size', 'sha256', 'technical']), ['track_id' => $extra['id']]));
+            }
+            $response = $this->postJson('/api/catalog/releases/'.$release['id'].'/submit');
+            if ($valid) {
+                $response->assertOk();
+            } else {
+                $response->assertUnprocessable()->assertJsonValidationErrors('metadata.release_type');
+                $this->assertStringContainsString("actual: {$count} tracks", $response->json('errors')['metadata.release_type'][0]);
+            }
+        }
+    }
+
+    public function test_artwork_colour_spaces_are_checked(): void
+    {
+        $id = $this->draft()['id'];
+        foreach ([1, 3, 4] as $channels) {
+            // Minimal JPEG SOF header with explicit component count.
+            $components = '';
+            for ($i = 1; $i <= $channels; $i++) {
+                $components .= pack('CCC', $i, 0x11, 0);
+            }
+            $bytes = "\xff\xd8\xff\xc0".pack('nCnnC', 8 + 3 * $channels, 8, 10, 10, $channels).$components."\xff\xd9";
+            $response = $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->createWithContent('cover.jpg', $bytes)]);
+            if ($channels === 3) {
+                $response->assertCreated();
+            } else {
+                $response->assertUnprocessable()->assertJsonValidationErrors('file');
+                $this->assertStringContainsString($channels === 4 ? 'CMYK' : 'greyscale', $response->json('errors')['file'][0]);
+            }
+        }
+        foreach ([0, 2, 3, 4, 6] as $colour) {
+            $chunk = static fn ($type, $data) => pack('N', strlen($data)).$type.$data.pack('N', crc32($type.$data));
+            $channels = [0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4][$colour];
+            $bytes = "\x89PNG\r\n\x1a\n".$chunk('IHDR', pack('NNCCCCC', 10, 10, 8, $colour, 0, 0, 0));
+            if ($colour === 3) {
+                $bytes .= $chunk('PLTE', "\0\0\0");
+            }
+            $bytes .= $chunk('IDAT', gzcompress(str_repeat("\0".str_repeat("\0", 10 * $channels), 10))).$chunk('IEND', '');
+            $response = $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->createWithContent('cover.png', $bytes)]);
+            in_array($colour, [2, 6]) ? $response->assertCreated() : $response->assertUnprocessable()->assertJsonValidationErrors('file');
+        }
+    }
+
+    public function test_audio_backfill_keeps_failing_files_and_old_snapshots(): void
+    {
+        $release = $this->completeDraft();
+        $id = $release['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $submission = CatalogSubmission::where('release_id', $id)->firstOrFail();
+        $old = $submission->snapshot;
+        $audio = CatalogAsset::where('release_id', $id)->where('kind', 'audio')->firstOrFail();
+        $audio->update(['technical' => null]);
+        Storage::disk($audio->disk)->put($audio->path, CatalogAudio::wav(rate: 22050));
+        $this->artisan('catalog:inspect-audio')->assertSuccessful();
+        $this->assertSame(22050, $audio->fresh()->technical['sample_rate']);
+        Storage::disk($audio->disk)->assertExists($audio->path);
+        $this->assertSame($old, $submission->fresh()->snapshot);
+        $this->artisan('catalog:inspect-audio')->assertSuccessful();
+        $audio->refresh()->update(['technical' => null]);
+        Storage::disk($audio->disk)->put($audio->path, 'unreadable');
+        $this->artisan('catalog:inspect-audio')->assertSuccessful();
+        $this->assertNull($audio->fresh()->technical);
+        Storage::disk($audio->disk)->assertExists($audio->path);
+    }
+
+    public function test_readiness_options_are_exposed(): void
+    {
+        $options = $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->assertOk()->json('data');
+        foreach (['origins', 'publishing', 'artist_roles', 'contributor_roles', 'video_contributor_roles', 'performer_instruments', 'release_type_rules'] as $key) {
+            $this->assertArrayHasKey($key, $options);
+        }
+        $this->assertSame(config('catalog.audio.min_sample_rate'), $options['uploads']['audio']['min_sample_rate']);
+        $this->assertContains('remixer', $options['contributor_roles']);
+    }
+
+    public function test_flac_and_extensible_wav_uploads_store_technical_data(): void
+    {
+        $release = $this->draft($this->metadata());
+        foreach ([['flac', CatalogAudio::flac(), 'flac'], ['wav', CatalogAudio::wav(extensible: true, oddChunk: true), 'pcm']] as [$extension, $bytes, $codec]) {
+            $response = $this->postJson('/api/catalog/releases/'.$release['id'].'/assets', [
+                'kind' => 'audio', 'track_id' => $release['metadata']['tracks'][0]['id'],
+                'file' => UploadedFile::fake()->createWithContent('track.'.$extension, $bytes),
+            ])->assertCreated();
+            $audio = collect($response->json('data.assets'))->firstWhere('kind', 'audio');
+            $this->assertSame($codec, $audio['technical']['codec']);
+        }
+    }
+
+    public function test_old_exports_keep_their_snapshot_and_readme_after_backfill(): void
+    {
+        $release = $this->completeDraft();
+        $id = $release['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        // Represent a snapshot saved before readiness was introduced.
+        $submission = CatalogSubmission::where('release_id', $id)->firstOrFail();
+        $snapshot = $submission->snapshot;
+        unset($snapshot['readiness_version']);
+        foreach ($snapshot['assets'] as &$asset) {
+            unset($asset['technical']);
+        }
+        unset($asset);
+        $submission->update(['snapshot' => $snapshot]);
+        CatalogAsset::where('release_id', $id)->where('kind', 'audio')->update(['technical' => null]);
+        $exporter = app(CatalogExportService::class);
+        $entries = [];
+        foreach ([false, true] as $backfill) {
+            if ($backfill) {
+                $this->artisan('catalog:inspect-audio')->assertSuccessful();
+            }
+            $path = $exporter->build($id, 1, $this->admin->id);
+            try {
+                $zip = new ZipArchive;
+                $zip->open($path);
+                $entries[] = [$zip->getFromName('metadata.json'), $zip->getFromName('metadata.csv'), $zip->getFromName('README.txt')];
+                $zip->close();
+            } finally {
+                unlink($path);
+            }
+        }
+        $this->assertSame($entries[0], $entries[1]);
+        $this->assertStringContainsString('Confirm audio/video technical specifications', $entries[1][2]);
+        $this->assertSame($snapshot, $submission->fresh()->snapshot);
+    }
+
+    public function test_video_rights_and_credits_are_validated_on_metadata_itself(): void
+    {
+        $metadata = $this->metadata();
+        unset($metadata['release_type'], $metadata['tracks']);
+        $metadata += ['explicit' => 'no', 'ai_usage' => 'none', 'instrumental' => false, 'origin' => 'cover', 'publishing' => 'publisher', 'contains_samples' => true, 'is_remix' => true, 'contributors' => [['name' => 'Writer', 'role' => 'songwriter'], ['name' => 'Player', 'role' => 'performer']]];
+        $metadata['stores'] = ['apple_music_video'];
+        $id = $this->draft($metadata, 'music_video')['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
+            'metadata.original_artist', 'metadata.original_title', 'metadata.cover_license_confirmed', 'metadata.publisher_name',
+            'metadata.samples_cleared', 'metadata.contributors', 'metadata.contributors.0.legal_name', 'metadata.contributors.1.instrument',
+        ]);
+    }
+
     private function metadata(): array
     {
         return [
@@ -431,7 +656,8 @@ class CatalogApiTest extends TestCase
             'release_date' => now()->addMonth()->format('Y-m-d'), 'territories' => ['WORLD'], 'stores' => ['spotify'], 'rights_confirmed' => true,
             'tracks' => [[
                 'id' => (string) Str::uuid(), 'title' => 'My track', 'artists' => [['name' => 'My Artist', 'role' => 'primary']],
-                'contributors' => [['name' => 'Writer Name', 'role' => 'songwriter']],
+                'contributors' => [['name' => 'Writer Name', 'role' => 'songwriter', 'legal_name' => 'Writer Legal Name']],
+                'origin' => 'original', 'publishing' => 'none', 'contains_samples' => false, 'is_remix' => false,
                 'language' => 'Indonesian', 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'none',
             ]],
         ];
@@ -570,8 +796,8 @@ class CatalogApiTest extends TestCase
 
     private function audio(): UploadedFile
     {
-        $samples = str_repeat("\0", 200);
-        $wav = 'RIFF'.pack('V', 36 + strlen($samples)).'WAVEfmt '.pack('VvvVVvv', 16, 1, 1, 44100, 88200, 2, 16).'data'.pack('V', strlen($samples)).$samples;
+        $samples = str_repeat("\0", 176400);
+        $wav = 'RIFF'.pack('V', 36 + strlen($samples)).'WAVEfmt '.pack('VvvVVvv', 16, 1, 2, 44100, 176400, 4, 16).'data'.pack('V', strlen($samples)).$samples;
 
         return UploadedFile::fake()->createWithContent('track.wav', $wav);
     }

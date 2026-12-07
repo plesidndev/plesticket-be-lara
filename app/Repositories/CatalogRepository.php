@@ -9,9 +9,21 @@ use App\Models\User;
 use App\Repositories\Contracts\CatalogRepositoryInterface;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
 
 class CatalogRepository implements CatalogRepositoryInterface
 {
+    public function uninspectedAudio(): LazyCollection
+    {
+        return CatalogAsset::where('kind', 'audio')->where('is_current', true)->whereNull('technical')->lazyById(100);
+    }
+
+    public function saveTechnical(CatalogAsset $asset, array $technical): void
+    {
+        // Do not overwrite another inspection or alter any submission snapshot.
+        CatalogAsset::whereKey($asset->id)->whereNull('technical')->update(['technical' => $technical]);
+    }
+
     public function paginate(?int $ownerId, array $filters): LengthAwarePaginator
     {
         return CatalogRelease::query()

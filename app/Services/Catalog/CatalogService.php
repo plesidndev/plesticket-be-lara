@@ -90,6 +90,18 @@ class CatalogService
     {
         $release = $this->catalog->find($id, $ownerId);
         $this->editable($release);
+        $technical = null;
+        if ($data['kind'] === 'audio') {
+            try {
+                $inspection = app(AudioInspector::class)->inspect($file->getRealPath());
+            } catch (\InvalidArgumentException $e) {
+                throw ValidationException::withMessages(['file' => $e->getMessage()]);
+            }
+            if ($violations = $inspection->violations(config('catalog.audio'))) {
+                throw ValidationException::withMessages(['file' => $violations]);
+            }
+            $technical = $inspection->toArray();
+        }
         $disk = (string) config('catalog.disk');
         $path = $file->store('releases/'.$id, ['disk' => $disk, 'visibility' => 'private']);
         if (! $path) {
@@ -97,7 +109,7 @@ class CatalogService
         }
 
         try {
-            return DB::transaction(function () use ($id, $ownerId, $file, $data, $disk, $path) {
+            return DB::transaction(function () use ($id, $ownerId, $file, $data, $disk, $path, $technical) {
                 $release = $this->catalog->find($id, $ownerId, true);
                 $this->editable($release);
                 $kind = $data['kind'];
@@ -108,6 +120,7 @@ class CatalogService
                     throw ValidationException::withMessages(['track_id' => 'Add the track to this release before uploading its audio.']);
                 }
                 $asset = $this->catalog->addAsset($release, [
+                    'technical' => $technical,
                     'kind' => $kind, 'track_id' => $data['track_id'] ?? null,
                     'disk' => $disk, 'path' => $path,
                     'original_name' => mb_substr(preg_replace('/[\x00-\x1F\x7F]/', '', basename(str_replace('\\', '/', $file->getClientOriginalName()))), 0, 255),
@@ -169,6 +182,13 @@ class CatalogService
             if ($errors) {
                 throw ValidationException::withMessages($errors);
             }
+            if ($release->type === 'music') {
+                app(ReleaseTypeValidator::class)->validate($metadata, $assets);
+            }
+            $labelDefaulted = blank($metadata['label'] ?? null);
+            if ($labelDefaulted) {
+                $metadata['label'] = collect($metadata['artists'])->firstWhere('role', 'primary')['name'];
+            }
             $from = $release->status->value;
             $this->catalog->update($release, [
                 'version' => $release->version + 1, 'status' => CatalogStatus::WaitingForReview,
@@ -178,13 +198,14 @@ class CatalogService
             ]);
             $this->catalog->submit($release, [
                 'id' => $release->id, 'type' => $release->type, 'title' => $release->title,
-                'metadata' => $metadata, 'assets' => $assets->map(fn ($asset) => $asset->only(['id', 'kind', 'track_id', 'original_name', 'mime_type', 'size', 'sha256']))->all(),
+                'readiness_version' => 1,
+                'metadata' => $metadata, 'assets' => $assets->map(fn ($asset) => $asset->only(['id', 'kind', 'track_id', 'original_name', 'mime_type', 'size', 'sha256', 'technical']))->all(),
                 'master_data' => $this->masters->snapshot($metadata),
             ]);
             foreach ($metadata['stores'] as $store) {
                 $this->catalog->delivery($release, $store, ['status' => 'pending']);
             }
-            $this->catalog->activity($release, $ownerId, 'submitted', ['from_status' => $from, 'to_status' => $release->status->value]);
+            $this->catalog->activity($release, $ownerId, 'submitted', ['from_status' => $from, 'to_status' => $release->status->value, 'context' => ['label_defaulted' => $labelDefaulted]]);
 
             return $this->catalog->details($release);
         });
@@ -349,12 +370,42 @@ class CatalogService
                 $artists['metadata.tracks.'.$index.'.artists'] = $track['artists'];
                 $contributors['metadata.tracks.'.$index.'.contributors'] = $track['contributors'];
             }
+            // Optional music release credits must obey the same person-level requirements.
+            if ($type === 'music' && isset($validated['contributors'])) {
+                $this->validatePeople($validated['contributors'], 'metadata.contributors', $errors);
+            }
+            $items = $type === 'music_video' ? ['metadata' => $validated] : [];
+            foreach ($validated['tracks'] ?? [] as $index => $track) {
+                $items['metadata.tracks.'.$index] = $track;
+            }
+            foreach ($items as $field => $item) {
+                if ($item['origin'] === 'cover') {
+                    foreach (['original_artist', 'original_title'] as $key) {
+                        if (blank($item[$key] ?? null)) {
+                            $errors[$field.'.'.$key] = 'This field is required for a cover.';
+                        }
+                    }
+                    if (! in_array($item['cover_license_confirmed'] ?? null, [true, 1, '1'], true)) {
+                        $errors[$field.'.cover_license_confirmed'] = 'Confirm the cover licence before submitting.';
+                    }
+                }
+                if ($item['publishing'] === 'publisher' && blank($item['publisher_name'] ?? null)) {
+                    $errors[$field.'.publisher_name'] = 'Publisher name is required.';
+                }
+                if ($item['contains_samples'] && ! in_array($item['samples_cleared'] ?? null, [true, 1, '1'], true)) {
+                    $errors[$field.'.samples_cleared'] = 'Sample clearance must be confirmed.';
+                }
+                if ($item['is_remix'] && ! in_array('remixer', array_column($item['contributors'], 'role'), true)) {
+                    $errors[$field.'.contributors'] = 'A remix requires at least one remixer.';
+                }
+            }
             foreach ($artists as $field => $people) {
                 if (! in_array('primary', array_column($people, 'role'), true)) {
                     $errors[$field] = 'At least one primary artist is required.';
                 }
             }
             foreach ($contributors as $field => $people) {
+                $this->validatePeople($people, $field, $errors);
                 if (! array_intersect(['songwriter', 'composer'], array_column($people, 'role'))) {
                     $errors[$field] = 'At least one songwriter or composer is required.';
                 }
@@ -365,5 +416,17 @@ class CatalogService
         }
 
         return $validated;
+    }
+
+    private function validatePeople(array $people, string $field, array &$errors): void
+    {
+        foreach ($people as $index => $person) {
+            if (in_array($person['role'], ['songwriter', 'composer', 'lyricist'], true) && blank($person['legal_name'] ?? null)) {
+                $errors[$field.'.'.$index.'.legal_name'] = 'Writer credits require a full legal name.';
+            }
+            if ($person['role'] === 'performer' && blank($person['instrument'] ?? null)) {
+                $errors[$field.'.'.$index.'.instrument'] = 'Performer credits require an instrument.';
+            }
+        }
     }
 }

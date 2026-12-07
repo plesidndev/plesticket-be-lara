@@ -13,6 +13,6 @@ class CatalogAsset extends Model
 
     protected function casts(): array
     {
-        return ['is_current' => 'boolean', 'size' => 'integer'];
+        return ['is_current' => 'boolean', 'size' => 'integer', 'technical' => 'array'];
     }
 }
