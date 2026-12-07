@@ -74,4 +74,12 @@ class Order extends Model
     {
         return $this->expires_at && $this->expires_at->isPast();
     }
+
+    /** A transfer proof is with staff; the buyer may have already sent money. */
+    public function hasTransferUnderReview(): bool
+    {
+        return $this->payments()
+            ->where('status', \App\Enums\PaymentStatus::AwaitingVerification->value)
+            ->exists();
+    }
 }

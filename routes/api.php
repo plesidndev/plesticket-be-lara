@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AdminCatalogController;
 use App\Http\Controllers\Api\AdminOperationsController;
 use App\Http\Controllers\Api\AdminOrderController;
 use App\Http\Controllers\Api\AdminSummaryController;
+use App\Http\Controllers\Api\AdminTransferController;
 use App\Http\Controllers\Api\AgentEventController;
 use App\Http\Controllers\Api\AgentOrderController;
 use App\Http\Controllers\Api\AgentSummaryController;
@@ -112,6 +113,11 @@ Route::middleware(['auth:api', 'permission:console.access'])->prefix('admin')->g
     Route::get('/orders/{orderNumber}', [AdminOrderController::class, 'show'])->middleware('permission:orders.view');
     Route::post('/orders/{orderNumber}/cancel', [AdminOrderController::class, 'cancel'])->middleware('permission:orders.manage');
     Route::post('/orders/{orderNumber}/settle-refund', [AdminOrderController::class, 'settleRefund'])->middleware('permission:orders.manage');
+    Route::get('/transfers', [AdminTransferController::class, 'index'])->middleware('permission:transfers.verify');
+    Route::get('/transfers/{id}', [AdminTransferController::class, 'show'])->middleware('permission:transfers.verify')->whereUuid('id');
+    Route::get('/transfers/{id}/proof', [AdminTransferController::class, 'proof'])->middleware('permission:transfers.verify')->whereUuid('id');
+    Route::post('/transfers/{id}/approve', [AdminTransferController::class, 'approve'])->middleware('permission:transfers.verify')->whereUuid('id');
+    Route::post('/transfers/{id}/reject', [AdminTransferController::class, 'reject'])->middleware('permission:transfers.verify')->whereUuid('id');
     Route::get('/categories', [CategoryController::class, 'adminIndex'])->middleware('permission:categories.view');
     Route::post('/categories', [CategoryController::class, 'store'])->middleware('permission:categories.manage');
     Route::put('/categories/{id}', [CategoryController::class, 'update'])->middleware('permission:categories.manage');
@@ -203,6 +209,8 @@ Route::middleware('auth:api')->prefix('orders')->group(function () {
 
     // Gateway checkout: create the charge, then poll it while the buyer pays.
     Route::post('/{orderNumber}/payments', [PaymentController::class, 'store']);
+    // Manual bank transfer: multipart { proof, sender_name?, sender_bank? }.
+    Route::post('/{orderNumber}/payments/proof', [PaymentController::class, 'uploadProof']);
     Route::get('/{orderNumber}/payments', [PaymentController::class, 'show']);
 });
 

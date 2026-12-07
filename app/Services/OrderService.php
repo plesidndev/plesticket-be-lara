@@ -235,6 +235,15 @@ class OrderService
     }
 
     /**
+     * Moves an unpaid order's quota hold. Null freezes it: the sweeper skips
+     * orders without an expiry, which is what a transfer under review needs.
+     */
+    public function holdUntil(Order $order, ?\DateTimeInterface $until): Order
+    {
+        return $this->orders->update($order, ['expires_at' => $until]);
+    }
+
+    /**
      * Marks an order expired and returns its reserved quota to the pool.
      *
      * Row-locked: the sweeper runs alongside live requests that also expire
@@ -355,6 +364,12 @@ class OrderService
 
         if ($order->status !== OrderStatus::PendingPayment) {
             throw new InvalidArgumentException('Only pending orders can be cancelled.');
+        }
+
+        // The buyer says they have already transferred. Cancelling now would
+        // release the seats while the money is still being checked.
+        if ($order->hasTransferUnderReview()) {
+            throw new InvalidArgumentException('Your transfer proof is being verified and the order cannot be cancelled.');
         }
 
         $this->restoreQuotas($order);

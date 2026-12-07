@@ -40,6 +40,8 @@ enum Permission: string
     case OrdersView = 'orders.view';
     case OrdersManage = 'orders.manage';
 
+    case TransfersVerify = 'transfers.verify';
+
     case UsersView = 'users.view';
     case UsersViewStaff = 'users.view_staff';
     case UsersManage = 'users.manage';
@@ -58,6 +60,7 @@ enum Permission: string
             self::AuditView => 'audit',
             self::OrganizersView => 'organizers',
             self::OrdersView, self::OrdersManage => 'orders',
+            self::TransfersVerify => 'transfers',
             self::UsersView, self::UsersViewStaff, self::UsersManage => 'users',
         };
     }
@@ -84,6 +87,7 @@ enum Permission: string
             self::OrganizersView => 'View the organizer directory',
             self::OrdersView => 'View ticket transactions',
             self::OrdersManage => 'Cancel orders and settle refunds',
+            self::TransfersVerify => 'Review transfer proofs and confirm or reject manual payments',
             self::UsersView => 'View the member directory',
             self::UsersViewStaff => 'See staff accounts in the directory',
             self::UsersManage => 'Create, edit and delete accounts',

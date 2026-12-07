@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Payment\CreatePaymentRequest;
+use App\Http\Requests\Payment\UploadTransferProofRequest;
 use App\Http\Resources\PaymentMethodResource;
 use App\Http\Resources\PaymentResource;
 use App\Services\PaymentService;
@@ -67,5 +68,30 @@ class PaymentController extends Controller
         }
 
         return $this->success('Payment retrieved.', new PaymentResource($payment));
+    }
+
+    /**
+     * Manual bank transfer: the buyer uploads proof that they transferred.
+     * Tickets are issued only after staff confirm it in the console.
+     */
+    public function uploadProof(UploadTransferProofRequest $request, string $orderNumber): JsonResponse
+    {
+        $data = $request->validated();
+
+        try {
+            $payment = $this->service->uploadTransferProof(
+                $orderNumber,
+                auth('api')->id(),
+                $request->file('proof'),
+                $data['sender_name'] ?? null,
+                $data['sender_bank'] ?? null,
+            );
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        } catch (RuntimeException $e) {
+            return $this->error($e->getMessage(), 404);
+        }
+
+        return $this->success('Transfer proof uploaded. We will verify your payment shortly.', new PaymentResource($payment));
     }
 }

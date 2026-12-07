@@ -336,6 +336,26 @@ stays in place — it is what makes step 2 sufficient on its own:
   `requires_refund = true` and logged at `critical`. Tickets are not issued
   twice. Query `payments where requires_refund = true` for the refund queue.
 
+### Manual bank transfer (`bank_transfer`)
+Used while gateway partnerships are pending. No provider: the buyer transfers to
+our account, uploads a proof, and staff with `transfers.verify` confirm it.
+
+```
+POST /api/orders/{n}/payments              { method_code: bank_transfer } → account details
+POST /api/orders/{n}/payments/proof        multipart { proof (jpg/png/webp/pdf ≤5MB), sender_name?, sender_bank? }
+GET  /api/admin/transfers?status=          review queue (default awaiting_verification; all|paid|rejected)
+GET  /api/admin/transfers/{id}/proof       streams the proof (private disk `payment_proofs`)
+POST /api/admin/transfers/{id}/approve     settles via PaymentService::settle() → tickets issued
+POST /api/admin/transfers/{id}/reject      { reason } → buyer may start again
+```
+
+Hold rules — these are what keep quota correct:
+- Choosing the method extends the order hold to `PAYMENT_MANUAL_TRANSFER_EXPIRY_MINUTES` (default 60).
+- Uploading a proof sets status `awaiting_verification` and **nulls `orders.expires_at`**, so the
+  sweeper skips it: money may already have moved. Buyer cancel and method switch are refused meanwhile.
+- Reject sets `rejected` and gives the order a fresh window; the buyer re-POSTs `/payments` for a new attempt.
+- Approve goes through `settle()`, so an order cancelled meanwhile lands in the refund queue rather than overselling.
+
 ### Webhook audit trail
 Every callback that passes signature verification is written to
 `webhook_deliveries` **before** being dispatched, so a payload that fails
@@ -411,6 +431,8 @@ issue a second set of tickets.
 XENDIT_SECRET_KEY, XENDIT_CALLBACK_TOKEN, XENDIT_BASE_URL, XENDIT_TIMEOUT
 PAYMENT_EXPIRY_MINUTES (default 30)
 MANUAL_BANK_NAME, MANUAL_BANK_ACCOUNT_NUMBER, MANUAL_BANK_ACCOUNT_HOLDER
+PAYMENT_MANUAL_TRANSFER_ENABLED (default true), PAYMENT_MANUAL_TRANSFER_EXPIRY_MINUTES (default 60)
+PAYMENT_PROOF_DISK (default payment_proofs), PAYMENT_PROOF_MAX_KB (default 5120)
 ```
 
 ## Adding a New Domain

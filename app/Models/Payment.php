@@ -26,13 +26,21 @@ class Payment extends Model
         'qr_string',
         'account_number',
         'checkout_url',
+        'proof_disk',
+        'proof_path',
+        'proof_uploaded_at',
+        'sender_name',
+        'sender_bank',
         'expires_at',
         'paid_at',
+        'verified_by',
+        'verified_at',
+        'rejection_reason',
         'requires_refund',
         'provider_payload',
     ];
 
-    protected $hidden = ['provider_payload'];
+    protected $hidden = ['provider_payload', 'proof_disk', 'proof_path'];
 
     protected function casts(): array
     {
@@ -44,6 +52,8 @@ class Payment extends Model
             'requires_refund'  => 'boolean',
             'expires_at'       => 'datetime',
             'paid_at'          => 'datetime',
+            'proof_uploaded_at' => 'datetime',
+            'verified_at'      => 'datetime',
             'provider_payload' => 'array',
         ];
     }
@@ -51,6 +61,27 @@ class Payment extends Model
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
+    }
+
+    public function verifier(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'verified_by');
+    }
+
+    /** Bank transfer confirmed by a human rather than a gateway callback. */
+    public function isManual(): bool
+    {
+        return $this->provider === PaymentProvider::Manual;
+    }
+
+    public function isAwaitingVerification(): bool
+    {
+        return $this->status === PaymentStatus::AwaitingVerification;
+    }
+
+    public function hasProof(): bool
+    {
+        return $this->proof_path !== null;
     }
 
     public function isExpired(): bool

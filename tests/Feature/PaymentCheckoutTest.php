@@ -29,6 +29,11 @@ class PaymentCheckoutTest extends TestCase
                 $method['enabled'] = $method['code'] === 'qris';
             }
 
+            // Manual transfer has its own suite (ManualTransferTest).
+            if ($method['code'] === 'bank_transfer') {
+                $method['enabled'] = false;
+            }
+
             return $method;
         })->all());
 

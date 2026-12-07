@@ -13,8 +13,13 @@ use App\Services\Payments\Data\PaymentMethod;
 use App\Services\Payments\PaymentGatewayManager;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentMethodCatalog;
+use App\Services\Payments\Data\WebhookEvent;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -64,6 +69,12 @@ class PaymentService
 
         // Throws if already paid/cancelled, and expires a lapsed order.
         $this->orders->assertPayable($order);
+
+        // The buyer has told us they transferred. Opening another instrument
+        // now invites paying twice for one order.
+        if ($order->hasTransferUnderReview()) {
+            throw new InvalidArgumentException('Your transfer proof is being verified. Please wait for our team to confirm it.');
+        }
 
         $method = $this->resolveMethod($methodCode, (float) $order->total_price);
 
@@ -134,11 +145,20 @@ class PaymentService
 
     private function charge(Order $order, PaymentMethod $method): Payment
     {
+        $window = now()->addMinutes((int) config('payments.expiry_minutes', 30));
+
+        // A transfer plus a proof upload takes longer than scanning a QR, so
+        // the order's quota hold is stretched to cover it. Never shortened.
+        if ($method->provider === PaymentProvider::Manual) {
+            $window = now()->addMinutes((int) config('payments.manual_transfer.expiry_minutes', 60));
+
+            if (! $order->expires_at || $order->expires_at->lt($window)) {
+                $order = $this->orders->holdUntil($order, $window);
+            }
+        }
+
         // The payment can never outlive the order's quota hold.
-        $expiresAt = collect([
-            now()->addMinutes((int) config('payments.expiry_minutes', 30)),
-            $order->expires_at,
-        ])->filter()->min();
+        $expiresAt = collect([$window, $order->expires_at])->filter()->min();
 
         $payment = $this->payments->create([
             'order_id'     => $order->id,
@@ -205,7 +225,7 @@ class PaymentService
      *
      * The returned status is what the caller records against the delivery.
      */
-    public function applyWebhook(\App\Services\Payments\Data\WebhookEvent $event): WebhookDeliveryStatus
+    public function applyWebhook(WebhookEvent $event): WebhookDeliveryStatus
     {
         $payment = $this->payments->findByReferenceId($event->referenceId);
 
@@ -250,7 +270,7 @@ class PaymentService
         return WebhookDeliveryStatus::Applied;
     }
 
-    private function settle(Payment $payment, \App\Services\Payments\Data\WebhookEvent $event): WebhookDeliveryStatus
+    private function settle(Payment $payment, WebhookEvent $event): WebhookDeliveryStatus
     {
         if ($payment->status === PaymentStatus::Paid) {
             Log::info('Redelivered confirmation for an already-paid charge; ignoring.', [
@@ -356,6 +376,186 @@ class PaymentService
         foreach ($this->payments->pendingForOrder($order->id) as $payment) {
             $this->payments->update($payment, ['status' => PaymentStatus::Expired]);
         }
+    }
+
+    // ---- Manual bank transfer ---------------------------------------------
+
+    /**
+     * Attaches the buyer's proof of transfer and hands the payment to staff.
+     *
+     * Uploading freezes the order's quota hold: the buyer may already have
+     * sent money, so the sweeper must not release the seats while a human is
+     * still checking the bank. Re-uploading while under review replaces the
+     * proof (a wrong screenshot is common) without restarting the queue.
+     */
+    public function uploadTransferProof(
+        string $orderNumber,
+        int $buyerId,
+        UploadedFile $file,
+        ?string $senderName = null,
+        ?string $senderBank = null,
+    ): Payment {
+        $order = $this->orders->findByOrderNumber($orderNumber, $buyerId);
+        $this->orders->assertPayable($order);
+
+        $payment = $this->payments->latestManualForOrder($order->id);
+
+        if (! $payment) {
+            throw new InvalidArgumentException('Choose bank transfer as the payment method before uploading a proof.');
+        }
+
+        if ($payment->isPending() && $payment->isExpired()) {
+            throw new InvalidArgumentException('This transfer instruction has expired. Please start the payment again.');
+        }
+
+        $disk = (string) config('payments.manual_transfer.proof_disk', 'payment_proofs');
+        $name = $payment->reference_id.'-'.Str::lower(Str::random(8)).'.'.($file->guessExtension() ?: $file->extension());
+        $path = $file->storeAs($order->order_number, $name, ['disk' => $disk, 'visibility' => 'private']);
+
+        if ($path === false) {
+            throw new RuntimeException('Could not store the transfer proof. Please try again.');
+        }
+
+        $previous = $payment->hasProof() ? [$payment->proof_disk, $payment->proof_path] : null;
+
+        try {
+            $payment = DB::transaction(function () use ($order, $payment, $disk, $path, $senderName, $senderBank) {
+                // Locked against the sweeper: an order it is releasing right
+                // now must not also be accepted for review.
+                $locked = Order::whereKey($order->id)->lockForUpdate()->first();
+
+                if (! $locked || $locked->status !== \App\Enums\OrderStatus::PendingPayment || $locked->isExpired()) {
+                    throw new InvalidArgumentException('This order can no longer be paid. Please create a new order.');
+                }
+
+                $this->orders->holdUntil($locked, null);
+
+                return $this->payments->update($payment, [
+                    'status'            => PaymentStatus::AwaitingVerification,
+                    'proof_disk'        => $disk,
+                    'proof_path'        => $path,
+                    'proof_uploaded_at' => now(),
+                    'sender_name'       => $senderName,
+                    'sender_bank'       => $senderBank,
+                    'expires_at'        => null,
+                ]);
+            });
+        } catch (\Throwable $e) {
+            Storage::disk($disk)->delete($path);
+
+            throw $e;
+        }
+
+        if ($previous) {
+            Storage::disk($previous[0])->delete($previous[1]);
+        }
+
+        return $payment->load('order');
+    }
+
+    /** @param  array<string, mixed>  $filters */
+    public function listTransfers(int $perPage, array $filters = []): LengthAwarePaginator
+    {
+        return $this->payments->paginateManual($perPage, $filters);
+    }
+
+    public function findTransfer(string $id): Payment
+    {
+        $payment = $this->payments->findManual($id);
+
+        if (! $payment) {
+            throw new RuntimeException('Transfer not found.');
+        }
+
+        return $payment;
+    }
+
+    /**
+     * Staff confirmed the money is in the account: settle the order and issue
+     * tickets through the same path a gateway callback takes, so a cancelled
+     * or already-paid order lands in the refund queue instead of overselling.
+     */
+    public function approveTransfer(string $id, int $staffId): Payment
+    {
+        DB::transaction(function () use ($id, $staffId) {
+            $payment = $this->lockAwaitingTransfer($id);
+
+            $this->payments->update($payment, [
+                'verified_by' => $staffId,
+                'verified_at' => now(),
+            ]);
+
+            $this->settle($payment->fresh('order'), new WebhookEvent(
+                referenceId: $payment->reference_id,
+                status:      PaymentStatus::Paid,
+                paidAt:      now(),
+                raw:         $payment->provider_payload ?? [],
+            ));
+        });
+
+        return $this->findTransfer($id);
+    }
+
+    /**
+     * Staff could not find the money. The buyer gets a fresh window to
+     * transfer again and upload a new proof; if they do not, the sweeper
+     * releases the seats as usual.
+     */
+    public function rejectTransfer(string $id, int $staffId, string $reason): Payment
+    {
+        DB::transaction(function () use ($id, $staffId, $reason) {
+            $payment = $this->lockAwaitingTransfer($id);
+
+            $this->payments->update($payment, [
+                'status'           => PaymentStatus::Rejected,
+                'verified_by'      => $staffId,
+                'verified_at'      => now(),
+                'rejection_reason' => $reason,
+            ]);
+
+            $order = $payment->order;
+
+            if ($order && $order->status === \App\Enums\OrderStatus::PendingPayment) {
+                $this->orders->holdUntil(
+                    $order,
+                    now()->addMinutes((int) config('payments.manual_transfer.expiry_minutes', 60)),
+                );
+            }
+        });
+
+        return $this->findTransfer($id);
+    }
+
+    /**
+     * @return array{disk: string, path: string, name: string}
+     */
+    public function transferProof(string $id): array
+    {
+        $payment = $this->findTransfer($id);
+
+        if (! $payment->hasProof() || ! Storage::disk($payment->proof_disk)->exists($payment->proof_path)) {
+            throw new RuntimeException('Transfer proof not found.');
+        }
+
+        return [
+            'disk' => $payment->proof_disk,
+            'path' => $payment->proof_path,
+            'name' => basename($payment->proof_path),
+        ];
+    }
+
+    private function lockAwaitingTransfer(string $id): Payment
+    {
+        $this->findTransfer($id);
+
+        // Two staff clicking at once must not both act on the same proof.
+        $payment = $this->payments->lockById($id);
+
+        if (! $payment || ! $payment->isAwaitingVerification()) {
+            throw new InvalidArgumentException('This transfer is not waiting for verification.');
+        }
+
+        return $payment->load('order');
     }
 
     private function generateReferenceId(Order $order): string

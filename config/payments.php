@@ -36,6 +36,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Manual bank transfer
+    |--------------------------------------------------------------------------
+    |
+    | A transfer takes longer than scanning a QR, so choosing it extends the
+    | order's quota hold to this window. The buyer must transfer and upload a
+    | proof inside it. Once a proof is in, the hold is frozen until staff
+    | approve or reject it; a rejection opens a fresh window for a retry.
+    |
+    */
+
+    'manual_transfer' => [
+        'expiry_minutes' => (int) env('PAYMENT_MANUAL_TRANSFER_EXPIRY_MINUTES', 60),
+        'proof_disk'     => env('PAYMENT_PROOF_DISK', 'payment_proofs'),
+        'proof_max_kb'   => (int) env('PAYMENT_PROOF_MAX_KB', 5120),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Payment method catalog
     |--------------------------------------------------------------------------
     |
@@ -97,18 +115,18 @@ return [
             'enabled'      => false,
         ],
         [
-            'code'         => 'mandiri_transfer',
-            'name'         => 'Bank Mandiri Transfer',
-            'description'  => 'Manual transfer to our Mandiri account, confirmed by our team.',
+            'code'         => 'bank_transfer',
+            'name'         => 'Transfer Bank',
+            'description'  => 'Transfer ke rekening Plesticket, lalu upload bukti transfer. Pembayaran dicek manual oleh tim kami.',
             'provider'     => 'manual',
             'type'         => 'bank_transfer',
-            'channel_code' => 'MANDIRI',
-            'logo_url'     => '/images/payments/mandiri.png',
+            'channel_code' => env('MANUAL_BANK_CODE', 'MANDIRI'),
+            'logo_url'     => env('MANUAL_BANK_LOGO_URL', '/images/payments/mandiri.png'),
             'fee_flat'     => 0,
             'fee_percent'  => 0,
             'min_amount'   => 10_000,
             'max_amount'   => 100_000_000,
-            'enabled'      => false,
+            'enabled'      => (bool) env('PAYMENT_MANUAL_TRANSFER_ENABLED', true),
             'account'      => [
                 'bank_name'      => env('MANUAL_BANK_NAME', 'Bank Mandiri'),
                 'account_number' => env('MANUAL_BANK_ACCOUNT_NUMBER'),

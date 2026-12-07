@@ -38,6 +38,16 @@ return [
             'throw' => true,
         ],
 
+        // Buyer-uploaded proofs of transfer. Private: they carry bank details
+        // and are only ever streamed through the admin console.
+        'payment_proofs' => [
+            'driver' => 'local',
+            'root' => storage_path('app/payment-proofs'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => true,
+        ],
+
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
