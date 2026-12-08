@@ -34,7 +34,6 @@ class CatalogApiTest extends TestCase
         $this->seed(CatalogMasterDataSeeder::class);
         Storage::fake('catalog');
         config()->set('catalog.disk', 'catalog');
-        config()->set('catalog.artwork_min_pixels', 10);
         $this->artist = User::factory()->create(['is_plesconnect_user' => true, 'is_organizer' => false, 'is_active' => true, 'role' => 'REGISTERED_USER']);
         $this->admin = User::factory()->create(['role' => 'SUPER_ADMIN', 'is_active' => true]);
     }
@@ -207,11 +206,22 @@ class CatalogApiTest extends TestCase
             'kind' => 'audio', 'track_id' => $metadata['tracks'][0]['id'],
             'file' => new UploadedFile($disguised->getPathname(), 'fake.wav', 'audio/wav', null, true),
         ])->assertUnprocessable();
-        $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->image('small.png', 5, 5)])->assertUnprocessable();
+        $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->image('rectangle.png', 10, 5)])->assertUnprocessable()->assertJsonValidationErrors('file');
         $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'audio', 'track_id' => (string) Str::uuid(), 'file' => $this->audio()])->assertUnprocessable();
         config()->set('catalog.max_audio_kb', 1);
         $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'audio', 'track_id' => $metadata['tracks'][0]['id'], 'file' => UploadedFile::fake()->create('large.wav', 2, 'audio/wav')])->assertUnprocessable();
         $this->assertCount(0, Storage::disk('catalog')->allFiles());
+    }
+
+    public function test_square_artwork_below_3000_pixels_is_accepted(): void
+    {
+        $id = $this->draft()['id'];
+        $this->postJson("/api/catalog/releases/$id/assets", [
+            'kind' => 'artwork',
+            'file' => UploadedFile::fake()->image('small.png', 5, 5),
+        ])->assertCreated();
+        $this->getJson('/api/catalog/options')->assertJsonPath('data.uploads.artwork.square', true)
+            ->assertJsonMissingPath('data.uploads.artwork.min_pixels');
     }
 
     public function test_admin_exports_the_requested_snapshot_with_original_files(): void

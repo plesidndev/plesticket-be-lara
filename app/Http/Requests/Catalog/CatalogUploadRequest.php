@@ -15,7 +15,7 @@ class CatalogUploadRequest extends FormRequest
     public function rules(): array
     {
         $fileRules = match ($this->input('kind')) {
-            'artwork' => [new RgbArtwork, 'image', 'mimes:jpg,jpeg,png', 'extensions:jpg,jpeg,png', 'max:'.config('catalog.max_artwork_kb'), 'dimensions:ratio=1,min_width='.config('catalog.artwork_min_pixels').',min_height='.config('catalog.artwork_min_pixels')],
+            'artwork' => [new RgbArtwork, 'image', 'mimes:jpg,jpeg,png', 'extensions:jpg,jpeg,png', 'max:'.config('catalog.max_artwork_kb'), 'dimensions:ratio=1'],
             'audio' => ['mimetypes:audio/wav,audio/x-wav,audio/vnd.wave,audio/wave,audio/flac,audio/x-flac', 'extensions:wav,flac', 'max:'.config('catalog.max_audio_kb')],
             'video' => ['mimetypes:video/mp4,video/quicktime', 'extensions:mp4,mov', 'max:'.config('catalog.max_video_kb')],
             default => [],

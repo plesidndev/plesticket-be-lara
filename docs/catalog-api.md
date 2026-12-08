@@ -171,7 +171,7 @@ file=<binary WAV or FLAC>
 ```
 
 Audio: WAV/FLAC, maximum 500 MiB by default. Video: MP4/MOV, maximum 2 GiB.
-Artwork: JPG/PNG, square, at least 3000×3000, maximum 35 MiB.
+Artwork: JPG/PNG, square (1:1), with no minimum pixel dimensions, maximum 35 MiB.
 The API checks detected MIME, extension, size, and artwork dimensions. Artwork
 must be RGB JPEG (3 channels) or RGB/RGBA PNG (colour type 2/6). CMYK, greyscale,
 and palette images return a field-keyed 422 explaining the colour-space issue.

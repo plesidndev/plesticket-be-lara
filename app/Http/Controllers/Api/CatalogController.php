@@ -51,7 +51,7 @@ class CatalogController extends Controller
             'uploads' => [
                 'audio' => ['extensions' => ['wav', 'flac'], 'max_kb' => config('catalog.max_audio_kb'), ...config('catalog.audio')],
                 'video' => ['extensions' => ['mp4', 'mov'], 'max_kb' => config('catalog.max_video_kb')],
-                'artwork' => ['extensions' => ['jpg', 'jpeg', 'png'], 'max_kb' => config('catalog.max_artwork_kb'), 'min_pixels' => config('catalog.artwork_min_pixels'), 'square' => true],
+                'artwork' => ['extensions' => ['jpg', 'jpeg', 'png'], 'max_kb' => config('catalog.max_artwork_kb'), 'square' => true],
             ],
         ]);
     }
