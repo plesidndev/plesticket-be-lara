@@ -198,4 +198,51 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
     {
         return CatalogLedgerEntry::where('import_id', $import->id)->count();
     }
+
+    public function inSnapshot(callable $read): mixed
+    {
+        // The isolation can only be chosen before the first query of the outermost transaction.
+        $outermost = DB::transactionLevel() === 0;
+
+        return DB::transaction(function () use ($read, $outermost) {
+            if ($outermost && DB::connection()->getDriverName() === 'pgsql') {
+                // This transaction only; the connection's default isolation is not changed.
+                DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+            }
+
+            return $read();
+        });
+    }
+
+    public function ledgerPage(int $ownerId, int $limit): LengthAwarePaginator
+    {
+        return CatalogLedgerEntry::where('owner_id', $ownerId)->orderByDesc('id')->paginate($limit);
+    }
+
+    public function eachLedgerAmount(int $ownerId, ?int $afterId, callable $each): void
+    {
+        CatalogLedgerEntry::where('owner_id', $ownerId)->when($afterId !== null, fn ($query) => $query->where('id', '>', $afterId))
+            ->select(['id', 'amount'])->chunkById(1000, fn ($entries) => $entries->each($each));
+    }
+
+    public function eachPostedLine(int $ownerId, array $filters, callable $each): void
+    {
+        CatalogRevenueLine::query()
+            ->join('catalog_report_imports', 'catalog_report_imports.id', '=', 'catalog_revenue_lines.import_id')
+            ->where('catalog_report_imports.status', 'posted')
+            ->where('catalog_revenue_lines.owner_id', $ownerId)
+            ->whereIn('catalog_revenue_lines.match_method', ['isrc', 'upc_title', 'manual'])
+            ->whereNotNull('catalog_revenue_lines.artist_net')
+            ->when($filters['from'] ?? null, fn ($query, $from) => $query->where('transaction_month', '>=', $from))
+            ->when($filters['to'] ?? null, fn ($query, $to) => $query->where('transaction_month', '<=', $to))
+            ->when($filters['release_id'] ?? null, fn ($query, $release) => $query->where('release_id', $release))
+            // Nothing a creator must not see is even loaded.
+            ->select(['catalog_revenue_lines.id', 'release_id', 'track_id', 'track_title', 'store', 'territory', 'transaction_month', 'artist_net', 'quantity', 'catalog_report_imports.accounted_month'])
+            ->chunkById(1000, fn ($lines) => $lines->each($each), 'catalog_revenue_lines.id', 'id');
+    }
+
+    public function releasesByIds(int $ownerId, array $ids): Collection
+    {
+        return CatalogRelease::where('user_id', $ownerId)->whereKey($ids)->select(['id', 'title', 'metadata'])->get()->keyBy('id');
+    }
 }

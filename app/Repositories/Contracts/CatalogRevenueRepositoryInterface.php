@@ -69,4 +69,27 @@ interface CatalogRevenueRepositoryInterface
     public function insertLedgerEntries(array $rows): void;
 
     public function countEntries(CatalogReportImport $import): int;
+
+    /**
+     * Run a group of reads against one consistent view of the data, so a posting that commits half-way
+     * through cannot mix old and new figures into one answer.
+     */
+    public function inSnapshot(callable $read): mixed;
+
+    /** An owner's ledger entries newest first. */
+    public function ledgerPage(int $ownerId, int $limit): LengthAwarePaginator;
+
+    /** Call `$each` for every ledger entry of the owner (only those newer than `$afterId`, when given), in chunks. */
+    public function eachLedgerAmount(int $ownerId, ?int $afterId, callable $each): void;
+
+    /**
+     * Call `$each` for every matched row of POSTED imports that belongs to the owner, in chunks. Each row
+     * carries `accounted_month` from its import.
+     *
+     * @param  array{from?: ?string, to?: ?string, release_id?: ?string}  $filters  months as Y-m-01
+     */
+    public function eachPostedLine(int $ownerId, array $filters, callable $each): void;
+
+    /** @return Collection<int, CatalogRelease> the given releases of the owner, keyed by id */
+    public function releasesByIds(int $ownerId, array $ids): Collection;
 }

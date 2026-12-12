@@ -455,6 +455,24 @@ groups, counting the skipped ones)`. Only one import can be `posted` per account
 a post that loses a race returns 409 and is rolled back entirely. The ledger is
 append-only: entries are never changed or deleted, and an entry can be reversed only once.
 
+## Creator earnings
+
+Paths are under `/api/catalog`, for the signed-in creator only. Only their own money is returned: **artist Net**,
+quantity (streams and uses) and dates. Gross, fees, the ONErpm and Ples+ shares and partner data are never included.
+Money is a decimal string in USD. Statistics and monthly figures use only rows of **posted** imports (never previewed,
+superseded or discarded imports, never ignored rows); the balance and ledger come from ledger entries.
+Every response is read from one consistent snapshot (on PostgreSQL a read-only `REPEATABLE READ` transaction), so a
+posting that commits while it is being built cannot mix old and new figures. Ledger amounts are
+rounded to cents per owner, store and month, so statistics (ten decimals) can differ from the ledger by rounding.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/earnings/balance` | `{balance, currency}` |
+| GET | `/earnings/ledger` | Newest first, paginated (`limit` 1–100, `page`): `id`, `type` (`revenue`, `reversal`, ...), `amount`, `currency`, `reference_month`, `store`, `created_at`, `running_balance` |
+| GET | `/earnings/monthly` | `{currency, months: [{accounted_month, artist_net}]}`, newest first |
+| GET | `/earnings/stats` | Filters `from`, `to` (transaction month `YYYY-MM`), `release_id`, and `limit` (default 100, max 500). `{currency, totals, by_month, by_track, by_store, by_country, others}`, each figure with `artist_net` and `quantity`; `by_track` also has `release_id`, `track_id`, `release_title`, `track_title`. `by_track` and `by_country` list the top `limit` by artist Net; `others.by_track` and `others.by_country` (`artist_net`, `quantity`, `count`) sum the rest, and `totals` cover everything |
+| GET | `/releases/{id}` | The release detail also has `revenue: {artist_net, quantity, tracks: [{track_id, quantity, artist_net}]}` |
+
 ## Genre and language master data
 
 Catalog masters are separate from event categories. Tables: `catalog_genres` and

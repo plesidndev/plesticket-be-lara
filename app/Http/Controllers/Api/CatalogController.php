@@ -12,6 +12,7 @@ use App\Http\Resources\CatalogReleaseResource;
 use App\Services\Catalog\CatalogMasterDataService;
 use App\Services\Catalog\CatalogMetadataRules;
 use App\Services\Catalog\CatalogService;
+use App\Services\Catalog\Revenue\CatalogEarningsService;
 use App\Traits\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -71,9 +72,14 @@ class CatalogController extends Controller
         return $this->created('Catalog draft created.', new CatalogReleaseResource($this->catalog->create(auth('api')->id(), $request->validated())));
     }
 
-    public function show(string $release): JsonResponse
+    public function show(Request $request, string $release, CatalogEarningsService $earnings): JsonResponse
     {
-        return $this->success('Catalog release retrieved.', new CatalogReleaseResource($this->catalog->show($release, auth('api')->id())));
+        $found = $this->catalog->show($release, auth('api')->id());
+
+        return $this->success('Catalog release retrieved.', [
+            ...(new CatalogReleaseResource($found))->resolve($request),
+            'revenue' => $earnings->release(auth('api')->id(), $found->id),
+        ]);
     }
 
     public function update(SaveCatalogRequest $request, string $release): JsonResponse

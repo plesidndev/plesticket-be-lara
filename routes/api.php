@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BankController;
 use App\Http\Controllers\Api\CatalogController;
+use App\Http\Controllers\Api\CatalogEarningsController;
 use App\Http\Controllers\Api\CatalogMasterDataController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CityController;
@@ -287,6 +288,12 @@ Route::middleware(['auth:organizer', 'organizer.active', 'role:MITRA_TICKET_BOX'
 // Catalog identity is independent of event organizer capabilities.
 Route::middleware(['auth:api', EnsureCatalogAccess::class])->prefix('catalog')->group(function () {
     Route::get('/options', [CatalogController::class, 'options']);
+    Route::prefix('earnings')->group(function () {
+        Route::get('/balance', [CatalogEarningsController::class, 'balance']);
+        Route::get('/ledger', [CatalogEarningsController::class, 'ledger']);
+        Route::get('/monthly', [CatalogEarningsController::class, 'monthly']);
+        Route::get('/stats', [CatalogEarningsController::class, 'stats']);
+    });
     Route::get('/{masterType}', [CatalogMasterDataController::class, 'index'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps');
     Route::get('/releases', [CatalogController::class, 'index']);
     Route::post('/releases', [CatalogController::class, 'store'])->middleware('throttle:catalog-create');

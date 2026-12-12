@@ -14,6 +14,9 @@ use App\Services\Catalog\Revenue\Decimal;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use LogicException;
@@ -539,6 +542,169 @@ class CatalogRevenueApiTest extends TestCase
         $this->assertDatabaseCount('catalog_revenue_lines', 1);
         Storage::set('catalog', $real);
         $this->deleteJson(self::BASE."/imports/$id")->assertOk();
+    }
+
+    public function test_earnings_expose_only_the_creators_artist_net_quantity_and_dates(): void
+    {
+        $release = $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001', 'Beta' => 'IDAAA2600002']);
+        $this->release($this->other, '222', ['Gamma' => 'IDBBB2600001']);
+        $this->setDefaultShare('50');
+        $this->postedImport([
+            $this->row(['net' => '10', 'gross' => '20', 'quantity' => 5]),
+            $this->row(['isrc' => 'IDAAA2600002', 'track' => 'Beta', 'net' => '4', 'store' => 'Deezer', 'quantity' => 2, 'month' => '2026-09']),
+            $this->row(['isrc' => 'IDBBB2600001', 'net' => '100', 'quantity' => 1000]),
+        ]);
+
+        $this->actingAs($this->owner, 'api');
+        $balance = $this->getJson('/api/catalog/earnings/balance')->assertOk()->json('data');
+        $this->assertSame(['balance' => '7.00', 'currency' => 'USD'], $balance);
+
+        $ledger = $this->getJson('/api/catalog/earnings/ledger')->assertOk()->json('data');
+        $this->assertCount(2, $ledger);
+        $this->assertSame(['id', 'type', 'amount', 'currency', 'reference_month', 'store', 'created_at', 'running_balance'], array_keys($ledger[0]));
+        $this->assertSame(['7.00', '2.00'], [$ledger[0]['running_balance'], $ledger[1]['running_balance']]);
+
+        $monthly = $this->getJson('/api/catalog/earnings/monthly')->assertOk()->json('data');
+        $this->assertSame(['currency', 'months'], array_keys($monthly));
+        $this->assertSame([['accounted_month' => '2026-11', 'artist_net' => '7.0000000000']], $monthly['months']);
+
+        $stats = $this->getJson('/api/catalog/earnings/stats')->assertOk()->json('data');
+        $this->assertSame(['currency', 'totals', 'by_month', 'by_track', 'by_store', 'by_country', 'others'], array_keys($stats));
+        $this->assertSame(['artist_net' => '0.0000000000', 'quantity' => 0, 'count' => 0], $stats['others']['by_track']);
+        $this->assertSame(['artist_net' => '7.0000000000', 'quantity' => 7], $stats['totals']);
+        $this->assertSame(['month', 'artist_net', 'quantity'], array_keys($stats['by_month'][0]));
+        $this->assertSame(['2026-09', '2026-10'], array_column($stats['by_month'], 'month'));
+        $this->assertSame(['release_id', 'track_id', 'release_title', 'track_title', 'artist_net', 'quantity'], array_keys($stats['by_track'][0]));
+        $this->assertSame(['Alpha', 'Beta'], array_column($stats['by_track'], 'track_title'));
+        $this->assertSame(['store', 'artist_net', 'quantity'], array_keys($stats['by_store'][0]));
+        $this->assertSame(['country', 'artist_net', 'quantity'], array_keys($stats['by_country'][0]));
+        $this->assertSame('ID', $stats['by_country'][0]['country']);
+        $this->getJson('/api/catalog/earnings/stats?from=2026-10&to=2026-10')->assertOk()->assertJsonPath('data.totals.quantity', 5);
+        $this->getJson("/api/catalog/earnings/stats?release_id={$release->id}")->assertOk()->assertJsonPath('data.totals.quantity', 7);
+        $this->getJson('/api/catalog/earnings/stats?from=2026-11&to=2026-10')->assertUnprocessable();
+        $this->getJson('/api/catalog/earnings/stats?release_id=nope')->assertUnprocessable();
+
+        $detail = $this->getJson("/api/catalog/releases/{$release->id}")->assertOk()->json('data.revenue');
+        $this->assertSame(['artist_net', 'quantity', 'tracks'], array_keys($detail));
+        $this->assertSame(['track_id', 'quantity', 'artist_net'], array_keys($detail['tracks'][0]));
+        $this->assertSame([7, '7.0000000000'], [$detail['quantity'], $detail['artist_net']]);
+
+        // Nothing about money the creator does not get, anywhere.
+        foreach (['/api/catalog/earnings/ledger', '/api/catalog/earnings/monthly', '/api/catalog/earnings/stats', "/api/catalog/releases/{$release->id}"] as $url) {
+            $body = $this->getJson($url)->getContent();
+            foreach (['gross', 'fees', 'share', 'onerpm', 'owner_id', 'import_id', 'description'] as $forbidden) {
+                $this->assertStringNotContainsStringIgnoringCase('"'.$forbidden, $body, "$url leaks $forbidden");
+            }
+        }
+    }
+
+    public function test_earnings_are_scoped_to_their_owner(): void
+    {
+        $mine = $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);
+        $theirs = $this->release($this->other, '222', ['Gamma' => 'IDBBB2600001']);
+        $this->setDefaultShare('100');
+        $this->postedImport([$this->row(['net' => '3']), $this->row(['isrc' => 'IDBBB2600001', 'net' => '8', 'quantity' => 4])]);
+        $this->actingAs($this->other, 'api');
+        $this->getJson('/api/catalog/earnings/balance')->assertJsonPath('data.balance', '8.00');
+        $this->getJson("/api/catalog/earnings/stats?release_id={$mine->id}")->assertOk()->assertJsonPath('data.totals.artist_net', '0.0000000000')->assertJsonCount(0, 'data.by_track');
+        $this->getJson("/api/catalog/releases/{$mine->id}")->assertNotFound();
+        $this->actingAs($this->owner, 'api')->getJson("/api/catalog/releases/{$theirs->id}")->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->getJson('/api/catalog/earnings/balance')->assertUnauthorized();
+    }
+
+    public function test_only_posted_imports_count_and_reimports_replace_statistics(): void
+    {
+        $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);
+        $this->setDefaultShare('100');
+        $this->postedImport([$this->row(['net' => '10', 'quantity' => 10])]);
+        $this->upload([$this->row(['net' => '999', 'quantity' => 999])], month: '2026-12');
+        $discarded = $this->upload([$this->row(['net' => '555', 'quantity' => 555])], month: '2027-01')->json('data.id');
+        $this->actingAs($this->admin, 'api')->deleteJson(self::BASE."/imports/$discarded")->assertOk();
+        $this->postedImport([$this->row(['net' => '4', 'quantity' => 4])]);
+        $this->actingAs($this->owner, 'api');
+        $this->getJson('/api/catalog/earnings/stats')->assertJsonPath('data.totals.artist_net', '4.0000000000')->assertJsonPath('data.totals.quantity', 4);
+        $this->getJson('/api/catalog/earnings/monthly')->assertJsonCount(1, 'data.months')->assertJsonPath('data.months.0.artist_net', '4.0000000000');
+        $this->getJson('/api/catalog/earnings/balance')->assertJsonPath('data.balance', '4.00');
+        // The ledger keeps the whole history, reversal included, and its running balance ends at the balance.
+        $ledger = $this->getJson('/api/catalog/earnings/ledger?limit=2')->assertOk()->assertJsonPath('meta.total', 3)->json('data');
+        $this->assertSame(['4.00', '0.00'], array_column($ledger, 'running_balance'));
+        $second = $this->getJson('/api/catalog/earnings/ledger?limit=2&page=2')->json('data');
+        $this->assertSame(['10.00'], array_column($second, 'running_balance'));
+        $this->assertSame(['revenue', 'reversal', 'revenue'], [...array_column($ledger, 'type'), ...array_column($second, 'type')]);
+    }
+
+    public function test_track_and_country_lists_are_bounded_and_the_rest_is_summed_into_others(): void
+    {
+        $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001', 'Beta' => 'IDAAA2600002', 'Gamma' => 'IDAAA2600003']);
+        $this->setDefaultShare('100');
+        $row = fn (string $isrc, string $track, string $net, string $country) => array_replace($this->row(['isrc' => $isrc, 'track' => $track, 'net' => $net, 'quantity' => 1]), [8 => $country]);
+        $this->postedImport([
+            $row('IDAAA2600001', 'Alpha', '3', 'ID'), $row('IDAAA2600002', 'Beta', '2', 'US'), $row('IDAAA2600003', 'Gamma', '1', 'SG'),
+        ]);
+        $this->actingAs($this->owner, 'api');
+        $stats = $this->getJson('/api/catalog/earnings/stats?limit=2')->assertOk()->json('data');
+        $this->assertSame(['Alpha', 'Beta'], array_column($stats['by_track'], 'track_title'));
+        $this->assertSame(['ID', 'US'], array_column($stats['by_country'], 'country'));
+        $this->assertSame(['artist_net' => '1.0000000000', 'quantity' => 1, 'count' => 1], $stats['others']['by_track']);
+        $this->assertSame(['artist_net' => '1.0000000000', 'quantity' => 1, 'count' => 1], $stats['others']['by_country']);
+        $this->assertSame(['artist_net' => '6.0000000000', 'quantity' => 3], $stats['totals']);
+        foreach (['0', '501', 'all'] as $limit) {
+            $this->getJson("/api/catalog/earnings/stats?limit=$limit")->assertUnprocessable()->assertJsonValidationErrors('limit');
+        }
+        $this->getJson('/api/catalog/earnings/stats?limit=500')->assertOk();
+    }
+
+    public function test_every_earnings_read_happens_inside_its_own_snapshot_transaction(): void
+    {
+        // Bound before any request: controllers are cached per route once built.
+        $this->app->bind(CatalogRevenueRepositoryInterface::class, fn () => new class extends CatalogRevenueRepository
+        {
+            public function eachLedgerAmount(int $ownerId, ?int $afterId, callable $each): void
+            {
+                $this->record('amounts');
+                parent::eachLedgerAmount($ownerId, $afterId, $each);
+            }
+
+            public function ledgerPage(int $ownerId, int $limit): LengthAwarePaginator
+            {
+                $this->record('page');
+
+                return parent::ledgerPage($ownerId, $limit);
+            }
+
+            public function eachPostedLine(int $ownerId, array $filters, callable $each): void
+            {
+                $this->record('lines');
+                parent::eachPostedLine($ownerId, $filters, $each);
+            }
+
+            public function releasesByIds(int $ownerId, array $ids): Collection
+            {
+                $this->record('releases');
+
+                return parent::releasesByIds($ownerId, $ids);
+            }
+
+            private function record(string $read): void
+            {
+                config()->push('testing.reads', [$read, DB::transactionLevel()]);
+            }
+        });
+        $release = $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);
+        $this->setDefaultShare('100');
+        $this->postedImport([$this->row(['net' => '1'])]);
+        $this->actingAs($this->owner, 'api');
+        $outside = DB::transactionLevel();
+        foreach (['/api/catalog/earnings/balance', '/api/catalog/earnings/ledger', '/api/catalog/earnings/monthly', '/api/catalog/earnings/stats', "/api/catalog/releases/{$release->id}"] as $url) {
+            config()->set('testing.reads', []);
+            $this->getJson($url)->assertOk();
+            $reads = config('testing.reads');
+            $this->assertNotEmpty($reads, $url);
+            foreach ($reads as [$read, $level]) {
+                $this->assertGreaterThan($outside, $level, "$url read $read outside a transaction");
+            }
+        }
     }
 
     private function setMetadata(CatalogRelease $release, array $releaseLevel, array $track = []): void
