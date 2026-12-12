@@ -28,6 +28,34 @@ class CatalogService
         return $this->catalog->paginate($ownerId, $filters);
     }
 
+    /**
+     * Every name this account has already credited, for the form to suggest. They are never a constraint.
+     *
+     * @return list<string>
+     */
+    public function contributorNames(int $ownerId): array
+    {
+        $names = [];
+        $this->catalog->eachMetadata($ownerId, function (array $metadata) use (&$names): void {
+            $lists = [$metadata['artists'] ?? [], $metadata['contributors'] ?? []];
+            foreach (is_array($metadata['tracks'] ?? null) ? $metadata['tracks'] : [] as $track) {
+                array_push($lists, $track['artists'] ?? [], $track['contributors'] ?? []);
+            }
+            foreach ($lists as $people) {
+                foreach (is_array($people) ? $people : [] as $person) {
+                    $name = is_string($person['name'] ?? null) ? trim($person['name']) : '';
+                    // Releases are read newest first, so the latest spelling of a name wins.
+                    if ($name !== '' && count($names) < 500) {
+                        $names[mb_strtolower($name)] ??= $name;
+                    }
+                }
+            }
+        });
+        ksort($names);
+
+        return array_values($names);
+    }
+
     public function show(string $id, ?int $ownerId): CatalogRelease
     {
         return $this->catalog->details($this->catalog->find($id, $ownerId));

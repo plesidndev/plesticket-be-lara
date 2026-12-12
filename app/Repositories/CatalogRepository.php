@@ -152,4 +152,12 @@ class CatalogRepository implements CatalogRepositoryInterface
     {
         return User::whereKey($id)->whereIn('role', ['SUPER_ADMIN', 'ADMIN'])->where('is_active', true)->exists();
     }
+
+    public function eachMetadata(int $ownerId, callable $each): void
+    {
+        CatalogRelease::where('user_id', $ownerId)->select(['id', 'metadata'])->orderByDesc('created_at')->limit(200)->cursor()
+            ->each(function (CatalogRelease $release) use ($each): void {
+                $each($release->metadata ?? []);
+            });
+    }
 }

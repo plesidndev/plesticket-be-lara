@@ -517,6 +517,28 @@ organizer payout permissions.
 Bank details are copied onto each withdrawal, so later edits do not change an open request. Proofs are kept on the
 private catalog disk and are only served through the two authenticated download routes.
 
+## Support tickets
+
+A ticket is `{id, title, status, created_at, last_message_at}`; `status` is `open`, `answered` or `closed`. The single
+ticket adds `has_earlier` and `messages: [{id, from_staff, body, created_at}]`: the newest 50, oldest first; pass
+`?before={message id}` for earlier ones. Creating, replying and changing status answer without messages. A creator's message sets `open`, a staff reply sets
+`answered`, and staff can set any status. Staff identities are not shown to creators.
+
+| Method | Path | Body / result |
+|---|---|---|
+| GET, POST | `/api/catalog/tickets` | Own tickets; create with `title` (150) and `message` (5000) |
+| GET | `/api/catalog/tickets/{id}` | Own ticket with messages |
+| POST | `/api/catalog/tickets/{id}/replies` | `message`; reopens the ticket |
+| GET | `/api/admin/catalog/tickets` | `support.view`; filters `status`, `q` (title); rows add `owner` |
+| GET | `/api/admin/catalog/tickets/{id}` | `support.view` |
+| POST | `/api/admin/catalog/tickets/{id}/replies` | `support.manage`; `message` |
+| PUT | `/api/admin/catalog/tickets/{id}/status` | `support.manage`; `status` |
+
+## Contributor suggestions
+
+`GET /api/catalog/options` includes `contributor_names`: up to 500 distinct names (ignoring case) already credited on the
+account's 200 newest releases, sorted. They are suggestions for the form, never a constraint.
+
 ## Genre and language master data
 
 Catalog masters are separate from event categories. Tables: `catalog_genres` and

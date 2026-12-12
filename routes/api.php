@@ -17,6 +17,8 @@ use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\CatalogEarningsController;
 use App\Http\Controllers\Api\CatalogMasterDataController;
 use App\Http\Controllers\Api\CatalogWithdrawalController;
+use App\Http\Controllers\Api\AdminCatalogSupportController;
+use App\Http\Controllers\Api\CatalogSupportController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CityController;
 use App\Http\Controllers\Api\EoAccountController;
@@ -290,6 +292,12 @@ Route::middleware(['auth:organizer', 'organizer.active', 'role:MITRA_TICKET_BOX'
 // Catalog identity is independent of event organizer capabilities.
 Route::middleware(['auth:api', EnsureCatalogAccess::class])->prefix('catalog')->group(function () {
     Route::get('/options', [CatalogController::class, 'options']);
+    Route::prefix('tickets')->group(function () {
+        Route::get('/', [CatalogSupportController::class, 'index']);
+        Route::post('/', [CatalogSupportController::class, 'store'])->middleware('throttle:10,1,support-open');
+        Route::get('/{ticket}', [CatalogSupportController::class, 'show'])->where('ticket', '[0-9]{1,18}');
+        Route::post('/{ticket}/replies', [CatalogSupportController::class, 'reply'])->where('ticket', '[0-9]{1,18}')->middleware('throttle:30,1,support-reply');
+    });
     Route::prefix('earnings')->group(function () {
         Route::get('/balance', [CatalogEarningsController::class, 'balance']);
         Route::get('/ledger', [CatalogEarningsController::class, 'ledger']);
@@ -333,7 +341,17 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
     });
 });
 
-// Creator withdrawals: money actions use the payout permissions.
+// Creator support tickets.
+Route::middleware(['auth:api', 'permission:support.view', EnsureCatalogAccess::class.':admin'])->prefix('admin/catalog/tickets')->group(function () {
+    Route::get('/', [AdminCatalogSupportController::class, 'index']);
+    Route::get('/{ticket}', [AdminCatalogSupportController::class, 'show'])->where('ticket', '[0-9]{1,18}');
+    Route::middleware('permission:support.manage')->group(function () {
+        Route::post('/{ticket}/replies', [AdminCatalogSupportController::class, 'reply'])->where('ticket', '[0-9]{1,18}');
+        Route::put('/{ticket}/status', [AdminCatalogSupportController::class, 'status'])->where('ticket', '[0-9]{1,18}');
+    });
+});
+
+// Creator withdrawals have their own permissions, apart from organizer payouts.
 Route::middleware(['auth:api', 'permission:withdrawals.view', EnsureCatalogAccess::class.':admin'])->prefix('admin/catalog/withdrawals')->group(function () {
     Route::get('/', [AdminCatalogWithdrawalController::class, 'index']);
     Route::get('/settings', [AdminCatalogWithdrawalController::class, 'settings']);

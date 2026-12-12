@@ -36,6 +36,9 @@ enum Permission: string
     case WithdrawalsView = 'withdrawals.view';
     case WithdrawalsManage = 'withdrawals.manage';
 
+    case SupportView = 'support.view';
+    case SupportManage = 'support.manage';
+
     case AuditView = 'audit.view';
 
     case OrganizersView = 'organizers.view';
@@ -61,6 +64,7 @@ enum Permission: string
             self::CatalogView, self::CatalogManage, self::CatalogMastersManage => 'catalog',
             self::PayoutsView, self::PayoutsManage => 'payouts',
             self::WithdrawalsView, self::WithdrawalsManage => 'withdrawals',
+            self::SupportView, self::SupportManage => 'support',
             self::AuditView => 'audit',
             self::OrganizersView => 'organizers',
             self::OrdersView, self::OrdersManage => 'orders',
@@ -89,6 +93,8 @@ enum Permission: string
             self::PayoutsManage => 'Create, approve and settle payouts',
             self::WithdrawalsView => 'View creator withdrawals and bank details',
             self::WithdrawalsManage => 'Settle or reject creator withdrawals and set the minimum',
+            self::SupportView => 'Read creator support tickets',
+            self::SupportManage => 'Reply to support tickets and change their status',
             self::AuditView => 'View the audit log',
             self::OrganizersView => 'View the organizer directory',
             self::OrdersView => 'View ticket transactions',

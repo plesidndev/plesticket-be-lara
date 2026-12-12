@@ -28,6 +28,7 @@ class CatalogController extends Controller
     public function options(CatalogMasterDataService $masters): JsonResponse
     {
         return $this->success('Catalog options retrieved.', [
+            'contributor_names' => $this->catalog->contributorNames(auth('api')->id()),
             'types' => ['music', 'music_video'], 'release_types' => ['single', 'ep', 'album'],
             'statuses' => array_column(CatalogStatus::cases(), 'value'),
             'music_stores' => $masters->destinationCodes('music'), 'video_stores' => $masters->destinationCodes('music_video'),

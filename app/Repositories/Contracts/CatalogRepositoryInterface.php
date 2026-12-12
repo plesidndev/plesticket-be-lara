@@ -46,4 +46,7 @@ interface CatalogRepositoryInterface
     public function delivery(CatalogRelease $release, string $store, array $data): void;
 
     public function isActiveAdmin(int $id): bool;
+
+    /** @param callable(array<string, mixed>): void $each called with the metadata of this account's 200 newest releases */
+    public function eachMetadata(int $ownerId, callable $each): void;
 }
