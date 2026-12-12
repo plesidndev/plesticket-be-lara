@@ -278,7 +278,7 @@ class CatalogWithdrawalTest extends TestCase
         ]));
         $reads = 0;
         DB::listen(function ($query) use (&$reads) {
-            $reads += str_contains($query->sql, 'from "catalog_ledger_entries"') ? 1 : 0;
+            $reads += preg_match('/from .catalog_ledger_entries./', $query->sql) === 1 ? 1 : 0;
         });
 
         $this->context()->assertOk()->assertJsonPath('data.balance', '1001.00');

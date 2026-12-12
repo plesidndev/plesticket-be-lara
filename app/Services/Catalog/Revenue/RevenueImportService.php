@@ -190,13 +190,15 @@ class RevenueImportService
 
     private function postInTransaction(string $id, int $adminId): CatalogReportImport
     {
-        return DB::transaction(function () use ($id, $adminId) {
+        // The month never changes, so it is read first and everything else only after the month is locked.
+        $month = ($this->revenue->findImport($id) ?? throw new ModelNotFoundException('Import not found.'))->accounted_month->format('Y-m-d');
+
+        return DB::transaction(function () use ($id, $adminId, $month) {
+            $this->revenue->lockAccountedMonth($month);
             $import = $this->previewed($id, 'This import has already been posted or discarded.');
             if ($blockers = $this->blockers($import)) {
                 throw ValidationException::withMessages($blockers);
             }
-            $month = $import->accounted_month->format('Y-m-d');
-            $this->revenue->lockAccountedMonth($month);
             $previous = $this->revenue->postedImportForMonth($month, $import->id);
             // The same lock a withdrawal takes, so none is accepted against a balance this post is about to change.
             // Ascending order keeps two posts from deadlocking each other.
@@ -241,7 +243,7 @@ class RevenueImportService
             $this->revenue->insertLedgerEntries($entries);
 
             return $this->revenue->updateImport($import, ['status' => 'posted', 'posted_by' => $adminId, 'posted_at' => now()]);
-        });
+        }, 3);
     }
 
     private function reverse(CatalogReportImport $previous, int $adminId, string $month): void

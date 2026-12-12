@@ -46,9 +46,8 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
     public function lockAccountedMonth(string $accountedMonth): void
     {
         // Serializes posting for one month, including the first post when there is no row to lock yet.
-        if (DB::connection()->getDriverName() === 'pgsql') {
-            DB::select('SELECT pg_advisory_xact_lock(hashtext(?))', ['catalog_revenue:'.$accountedMonth]);
-        }
+        // An upsert takes the row's write lock on every driver, without the upgrade deadlock of insert-ignore then select.
+        DB::table('catalog_revenue_locks')->upsert([['key' => $accountedMonth]], ['key'], ['key']);
     }
 
     public function release(string $id): ?CatalogRelease
@@ -84,7 +83,7 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
 
     public function postedImportForMonth(string $accountedMonth, string $exceptId): ?CatalogReportImport
     {
-        return CatalogReportImport::where('accounted_month', $accountedMonth)->where('status', 'posted')->where('id', '!=', $exceptId)->lockForUpdate()->first();
+        return CatalogReportImport::where('accounted_month', $accountedMonth)->where('status', 'posted')->where('id', '!=', $exceptId)->first();
     }
 
     public function insertLines(array $rows): void
@@ -169,8 +168,8 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
         $shareCases = $netCases = '';
         $bindings = $netBindings = [];
         foreach ($values as $id => $value) {
-            $shareCases .= ' WHEN ? THEN CAST(? AS NUMERIC)';
-            $netCases .= ' WHEN ? THEN CAST(? AS NUMERIC)';
+            $shareCases .= ' WHEN ? THEN CAST(? AS DECIMAL(20,10))';
+            $netCases .= ' WHEN ? THEN CAST(? AS DECIMAL(20,10))';
             array_push($bindings, $id, $value['share_pct']);
             array_push($netBindings, $id, $value['artist_net']);
         }

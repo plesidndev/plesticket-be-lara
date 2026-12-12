@@ -14,8 +14,8 @@ class CatalogSupportRepository implements CatalogSupportRepositoryInterface
             ->when($filters['owner_id'] ?? null, fn ($query, $owner) => $query->where('owner_id', $owner))
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($filters['q'] ?? null, function ($query, $term) {
-                $like = '%'.addcslashes(mb_strtolower($term), '%_\\').'%';
-                $query->whereRaw("LOWER(title) LIKE ? ESCAPE '\\'", [$like]);
+                $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower($term)).'%';
+                $query->whereRaw("LOWER(title) LIKE ? ESCAPE '!'", [$like]);
             })
             ->orderByDesc('last_message_at')->orderByDesc('id')->paginate($filters['limit'] ?? 20);
     }

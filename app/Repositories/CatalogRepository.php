@@ -42,15 +42,17 @@ class CatalogRepository implements CatalogRepositoryInterface
             ->orderBy('id')->paginate($filters['limit'] ?? 20);
     }
 
-    /** Case-insensitive match on metadata.artists[].name that works on PostgreSQL and SQLite. */
+    /** Case-insensitive match on metadata.artists[].name on MySQL (production), PostgreSQL and SQLite (tests). */
     private function whereArtistNamed(Builder $query, string $artist): Builder
     {
-        $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_strtolower($artist)).'%';
+        $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower($artist)).'%';
 
         return match ($query->getConnection()->getDriverName()) {
-            'pgsql' => $query->whereRaw("EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(metadata::jsonb->'artists') = 'array' THEN metadata::jsonb->'artists' ELSE '[]'::jsonb END) AS artist WHERE LOWER(artist->>'name') LIKE ? ESCAPE '\\')", [$like]),
-            'sqlite' => $query->whereRaw("json_type(metadata, '\$.artists') = 'array' AND EXISTS (SELECT 1 FROM json_each(metadata, '\$.artists') WHERE LOWER(json_extract(metadata, '\$.artists[' || key || '].name')) LIKE ? ESCAPE '\\')", [$like]),
-            default => throw new \RuntimeException('The artist filter supports PostgreSQL (production) and SQLite (tests) only.'),
+            // JSON_SEARCH rather than JSON_TABLE in EXISTS, which MySQL can answer wrongly once the table has been churned.
+            'mysql', 'mariadb' => $query->whereRaw("JSON_TYPE(JSON_EXTRACT(metadata, '\$.artists')) = 'ARRAY' AND JSON_SEARCH(CAST(LOWER(CAST(JSON_EXTRACT(metadata, '\$.artists[*].name') AS CHAR)) AS JSON), 'one', ?, '!') IS NOT NULL", [$like]),
+            'pgsql' => $query->whereRaw("EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(metadata::jsonb->'artists') = 'array' THEN metadata::jsonb->'artists' ELSE '[]'::jsonb END) AS artist WHERE LOWER(artist->>'name') LIKE ? ESCAPE '!')", [$like]),
+            'sqlite' => $query->whereRaw("json_type(metadata, '\$.artists') = 'array' AND EXISTS (SELECT 1 FROM json_each(metadata, '\$.artists') WHERE LOWER(json_extract(metadata, '\$.artists[' || key || '].name')) LIKE ? ESCAPE '!')", [$like]),
+            default => throw new \RuntimeException('The artist filter does not support this database.'),
         };
     }
 
@@ -59,7 +61,7 @@ class CatalogRepository implements CatalogRepositoryInterface
     {
         $column = $query->getQuery()->getGrammar()->wrap('metadata->release_date');
 
-        return $query->orderByRaw("{$column} IS NULL")->orderByRaw("{$column} ASC");
+        return $query->orderByRaw("NULLIF({$column}, 'null') IS NULL")->orderByRaw("{$column} ASC");
     }
 
     public function find(string $id, ?int $ownerId, bool $lock = false): CatalogRelease

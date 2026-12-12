@@ -14,10 +14,8 @@ class CatalogWithdrawalRepository implements CatalogWithdrawalRepositoryInterfac
 {
     public function lockAccount(int $ownerId): void
     {
-        // Serializes withdrawals of one account, so two requests cannot both spend the same balance.
-        if (DB::connection()->getDriverName() === 'pgsql') {
-            DB::select('SELECT pg_advisory_xact_lock(hashtext(?))', ['catalog_withdrawal:'.$ownerId]);
-        }
+        // Serializes money movements of one account, so two requests cannot both spend the same balance.
+        DB::table('catalog_revenue_locks')->upsert([['key' => 'account:'.$ownerId]], ['key'], ['key']);
     }
 
     public function payoutMethod(int $ownerId): ?CatalogPayoutMethod
@@ -74,8 +72,8 @@ class CatalogWithdrawalRepository implements CatalogWithdrawalRepositoryInterfac
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($filters['owner_id'] ?? null, fn ($query, $owner) => $query->where('owner_id', $owner))
             ->when($filters['q'] ?? null, function ($query, $term) {
-                $like = '%'.addcslashes(mb_strtolower($term), '%_\\').'%';
-                $query->whereHas('owner', fn ($owner) => $owner->whereRaw("LOWER(name) LIKE ? ESCAPE '\\'", [$like])->orWhereRaw("LOWER(email) LIKE ? ESCAPE '\\'", [$like]));
+                $like = '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], mb_strtolower($term)).'%';
+                $query->whereHas('owner', fn ($owner) => $owner->whereRaw("LOWER(name) LIKE ? ESCAPE '!'", [$like])->orWhereRaw("LOWER(email) LIKE ? ESCAPE '!'", [$like]));
             })
             ->orderByDesc('created_at')->orderByDesc('id')->paginate($filters['limit'] ?? 20);
     }

@@ -736,6 +736,16 @@ class CatalogRevenueApiTest extends TestCase
         $this->getJson("/api/catalog/earnings/stats?release_id={$budi->id}")->assertJsonPath('data.by_artist.0.artist', 'Budi')->assertJsonCount(1, 'data.by_artist');
     }
 
+    public function test_store_names_that_differ_only_in_case_post_as_separate_entries(): void
+    {
+        $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);
+        $this->setDefaultShare('100');
+
+        $this->postedImport([$this->row(['store' => 'YouTube', 'net' => '1']), $this->row(['store' => 'Youtube', 'net' => '2'])]);
+
+        $this->assertSame(['YouTube', 'Youtube'], CatalogLedgerEntry::pluck('store')->sort()->values()->all());
+    }
+
     public function test_posting_takes_the_withdrawal_lock_of_every_account_it_changes(): void
     {
         $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);

@@ -39,7 +39,14 @@ return new class extends Migration
             $table->index(['status', 'created_at']);
             $table->index(['owner_id', 'created_at']);
         });
-        // One open withdrawal per account, on PostgreSQL and SQLite alike.
+        // One open withdrawal per account.
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            Schema::table('catalog_withdrawals', function (Blueprint $table) {
+                $table->unsignedBigInteger('open_owner_id')->nullable()->virtualAs("CASE WHEN status IN ('requested', 'processing') THEN owner_id END")->unique('catalog_withdrawals_one_open_per_owner');
+            });
+
+            return;
+        }
         DB::statement("CREATE UNIQUE INDEX catalog_withdrawals_one_open_per_owner ON catalog_withdrawals (owner_id) WHERE status IN ('requested', 'processing')");
     }
 

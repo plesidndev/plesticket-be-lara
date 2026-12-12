@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -16,7 +17,11 @@ return new class extends Migration
             $table->decimal('amount', 14, 2);
             $table->string('currency', 3)->default('USD');
             $table->date('reference_month');
-            $table->string('store', 100)->nullable();
+            // Compared exactly on every driver: "YouTube" and "Youtube" are separate entries, not a duplicate.
+            $store = $table->string('store', 100)->nullable();
+            if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+                $store->collation('utf8mb4_bin');
+            }
             $table->foreignUuid('import_id')->nullable()->constrained('catalog_report_imports')->restrictOnDelete();
             $table->foreignId('reverses_id')->nullable()->unique()->constrained('catalog_ledger_entries')->restrictOnDelete();
             $table->string('description');

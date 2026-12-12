@@ -76,8 +76,8 @@ class CatalogApiTest extends TestCase
 
         $this->patchJson("/api/catalog/releases/$id", ['title' => 'Filled draft', 'metadata' => $metadata])
             ->assertOk()->assertJsonPath('data.title', 'Filled draft')->assertJsonPath('data.metadata', $metadata);
-        $this->assertSame($metadata, CatalogRelease::findOrFail($id)->metadata);
-        $this->getJson("/api/catalog/releases/$id")->assertOk()->assertJsonPath('data.metadata', $metadata);
+        $this->assertJsonStringEqualsJsonString(json_encode($metadata), json_encode(CatalogRelease::findOrFail($id)->metadata));
+        $this->assertJsonStringEqualsJsonString(json_encode($metadata), json_encode($this->getJson("/api/catalog/releases/$id")->assertOk()->json('data.metadata')));
     }
 
     public function test_drafts_reject_unknown_metadata_and_protected_attributes(): void

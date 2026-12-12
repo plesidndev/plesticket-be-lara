@@ -25,6 +25,8 @@ class WithdrawalService
 {
     private const MINIMUM = 'withdrawal_minimum';
 
+    private const ATTEMPTS = 3;
+
     public function __construct(
         private readonly CatalogWithdrawalRepositoryInterface $withdrawals,
         private readonly CatalogRevenueRepositoryInterface $revenue,
@@ -109,7 +111,7 @@ class WithdrawalService
                     'method' => $method->method, 'bank_name' => $method->bank_name, 'account_number' => $method->account_number,
                     'account_holder' => $method->account_holder, 'ledger_entry_id' => $entry->id,
                 ]);
-            });
+            }, self::ATTEMPTS);
         } catch (UniqueConstraintViolationException) {
             throw new ConflictHttpException('A withdrawal is already being processed.');
         }
@@ -192,16 +194,17 @@ class WithdrawalService
     /** @param list<string> $from */
     private function transition(string $id, array $from, callable $apply): CatalogWithdrawal
     {
-        return DB::transaction(function () use ($id, $from, $apply) {
-            $found = $this->find($id);
-            $this->withdrawals->lockAccount($found->owner_id);
+        $ownerId = $this->find($id)->owner_id;
+
+        return DB::transaction(function () use ($id, $ownerId, $from, $apply) {
+            $this->withdrawals->lockAccount($ownerId);
             $withdrawal = $this->withdrawals->find($id, null, true) ?? throw new ModelNotFoundException('Withdrawal not found.');
             if (! in_array($withdrawal->status, $from, true)) {
                 throw new ConflictHttpException("This withdrawal is {$withdrawal->status}; refresh before continuing.");
             }
 
             return $apply($withdrawal);
-        });
+        }, self::ATTEMPTS);
     }
 
     private function balance(int $ownerId): string

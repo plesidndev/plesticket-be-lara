@@ -32,7 +32,14 @@ return new class extends Migration
             $table->timestamps();
             $table->index(['accounted_month', 'status']);
         });
-        // At most one posted import per accounted month, on PostgreSQL and SQLite alike.
+        // At most one posted import per accounted month.
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            Schema::table('catalog_report_imports', function (Blueprint $table) {
+                $table->date('posted_month')->nullable()->virtualAs("CASE WHEN status = 'posted' THEN accounted_month END")->unique('catalog_report_imports_one_posted_per_month');
+            });
+
+            return;
+        }
         DB::statement("CREATE UNIQUE INDEX catalog_report_imports_one_posted_per_month ON catalog_report_imports (accounted_month) WHERE status = 'posted'");
     }
 
