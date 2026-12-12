@@ -470,7 +470,7 @@ rounded to cents per owner, store and month, so statistics (ten decimals) can di
 | GET | `/earnings/balance` | `{balance, currency}` |
 | GET | `/earnings/ledger` | Newest first, paginated (`limit` 1–100, `page`): `id`, `type` (`revenue`, `reversal`, ...), `amount`, `currency`, `reference_month`, `store`, `created_at`, `running_balance` |
 | GET | `/earnings/monthly` | `{currency, months: [{accounted_month, artist_net}]}`, newest first |
-| GET | `/earnings/stats` | Filters `from`, `to` (transaction month `YYYY-MM`), `release_id`, and `limit` (default 100, max 500). `{currency, totals, by_month, by_track, by_store, by_country, others}`, each figure with `artist_net` and `quantity`; `by_track` also has `release_id`, `track_id`, `release_title`, `track_title`. `by_track` and `by_country` list the top `limit` by artist Net; `others.by_track` and `others.by_country` (`artist_net`, `quantity`, `count`) sum the rest, and `totals` cover everything |
+| GET | `/earnings/stats` | Filters `from`, `to` (transaction month `YYYY-MM`), `release_id`, and `limit` (default 100, max 500). `{currency, totals, by_month, by_track, by_artist, by_store, by_country, others}`, each figure with `artist_net` and `quantity`; `by_track` also has `release_id`, `track_id`, `release_title`, `track_title`. `by_artist` groups by the release's first primary artist (`artist`, null if none). `by_track`, `by_artist` and `by_country` list the top `limit` by artist Net; `others.by_track`, `others.by_artist` and `others.by_country` (`artist_net`, `quantity`, `count`) sum the rest, and `totals` cover everything |
 | GET | `/releases/{id}` | The release detail also has `revenue: {artist_net, quantity, tracks: [{track_id, quantity, artist_net}]}` |
 
 ## Genre and language master data

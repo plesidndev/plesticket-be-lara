@@ -569,7 +569,8 @@ class CatalogRevenueApiTest extends TestCase
         $this->assertSame([['accounted_month' => '2026-11', 'artist_net' => '7.0000000000']], $monthly['months']);
 
         $stats = $this->getJson('/api/catalog/earnings/stats')->assertOk()->json('data');
-        $this->assertSame(['currency', 'totals', 'by_month', 'by_track', 'by_store', 'by_country', 'others'], array_keys($stats));
+        $this->assertSame(['currency', 'totals', 'by_month', 'by_track', 'by_artist', 'by_store', 'by_country', 'others'], array_keys($stats));
+        $this->assertSame(['artist', 'artist_net', 'quantity'], array_keys($stats['by_artist'][0]));
         $this->assertSame(['artist_net' => '0.0000000000', 'quantity' => 0, 'count' => 0], $stats['others']['by_track']);
         $this->assertSame(['artist_net' => '7.0000000000', 'quantity' => 7], $stats['totals']);
         $this->assertSame(['month', 'artist_net', 'quantity'], array_keys($stats['by_month'][0]));
@@ -705,6 +706,32 @@ class CatalogRevenueApiTest extends TestCase
                 $this->assertGreaterThan($outside, $level, "$url read $read outside a transaction");
             }
         }
+    }
+
+    public function test_statistics_group_by_the_releases_primary_artist_owner_scoped_and_bounded(): void
+    {
+        $nara = $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001', 'Beta' => 'IDAAA2600002']);
+        $budi = $this->release($this->owner, '222', ['Gamma' => 'IDCCC2600001']);
+        $same = $this->release($this->owner, '333', ['Delta' => 'IDDDD2600001']);
+        $foreign = $this->release($this->other, '444', ['Epsilon' => 'IDBBB2600001']);
+        foreach ([[$nara, 'Nara'], [$budi, 'Budi'], [$same, 'Nara'], [$foreign, 'Nara']] as [$release, $name]) {
+            $this->setMetadata($release, ['artists' => [['name' => 'Guest', 'role' => 'performer'], ['name' => $name, 'role' => 'primary']]]);
+        }
+        $this->setDefaultShare('100');
+        $this->postedImport([
+            $this->row(['isrc' => 'IDAAA2600001', 'upc' => '111', 'net' => '2', 'quantity' => 2]),
+            $this->row(['isrc' => 'IDAAA2600002', 'upc' => '111', 'track' => 'Beta', 'net' => '1', 'quantity' => 1]),
+            $this->row(['isrc' => 'IDCCC2600001', 'upc' => '222', 'track' => 'Gamma', 'net' => '5', 'quantity' => 5]),
+            $this->row(['isrc' => 'IDDDD2600001', 'upc' => '333', 'track' => 'Delta', 'net' => '4', 'quantity' => 4]),
+            $this->row(['isrc' => 'IDBBB2600001', 'upc' => '444', 'track' => 'Epsilon', 'net' => '99', 'quantity' => 99]),
+        ]);
+        $this->actingAs($this->owner, 'api');
+        $stats = $this->getJson('/api/catalog/earnings/stats')->assertOk()->json('data');
+        $this->assertSame([['artist' => 'Nara', 'artist_net' => '7.0000000000', 'quantity' => 7], ['artist' => 'Budi', 'artist_net' => '5.0000000000', 'quantity' => 5]], $stats['by_artist']);
+        $limited = $this->getJson('/api/catalog/earnings/stats?limit=1')->assertOk()->json('data');
+        $this->assertSame(['Nara'], array_column($limited['by_artist'], 'artist'));
+        $this->assertSame(['artist_net' => '5.0000000000', 'quantity' => 5, 'count' => 1], $limited['others']['by_artist']);
+        $this->getJson("/api/catalog/earnings/stats?release_id={$budi->id}")->assertJsonPath('data.by_artist.0.artist', 'Budi')->assertJsonCount(1, 'data.by_artist');
     }
 
     private function setMetadata(CatalogRelease $release, array $releaseLevel, array $track = []): void

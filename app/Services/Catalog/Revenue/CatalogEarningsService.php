@@ -18,7 +18,7 @@ class CatalogEarningsService
 
     public function __construct(private readonly CatalogRevenueRepositoryInterface $revenue) {}
 
-    /** Statistics list at most this many tracks and countries; the rest is summed into `others`. */
+    /** Statistics list at most this many tracks, artists and countries; the rest is summed into `others`. */
     public const DEFAULT_LIMIT = 100;
 
     public const MAX_LIMIT = 500;
@@ -122,6 +122,7 @@ class CatalogEarningsService
         };
         [$tracks, $otherTracks] = $top($groups['track']);
         [$countries, $otherCountries] = $top($groups['country']);
+        [$artists, $otherArtists] = $top($this->byArtist($ownerId, $groups['track']));
         $releases = $this->revenue->releasesByIds($ownerId, array_values(array_unique(array_map(fn (string $key) => explode('|', $key)[0], array_keys($tracks)))));
         $figures = fn (array $value) => ['artist_net' => $value[0], 'quantity' => $value[1]];
 
@@ -139,10 +140,37 @@ class CatalogEarningsService
                     ...$figures($value),
                 ];
             }, array_keys($tracks), $tracks),
+            'by_artist' => array_map(fn (string $key, array $value) => ['artist' => $key === '' ? null : $key, ...$figures($value)], array_map(strval(...), array_keys($artists)), $artists),
             'by_store' => array_map(fn (string $key, array $value) => ['store' => $key, ...$figures($value)], array_keys($ranked($groups['store'])), $ranked($groups['store'])),
             'by_country' => array_map(fn (string $key, array $value) => ['country' => $key === '' ? null : $key, ...$figures($value)], array_keys($countries), $countries),
-            'others' => ['by_track' => $otherTracks, 'by_country' => $otherCountries],
+            'others' => ['by_track' => $otherTracks, 'by_artist' => $otherArtists, 'by_country' => $otherCountries],
         ];
+    }
+
+    /**
+     * Track figures added up by the release's first primary artist.
+     *
+     * @param  array<string, array{0: string, 1: int, 2: ?string}>  $tracks  keyed "release|track"
+     * @return array<string, array{0: string, 1: int}>
+     */
+    private function byArtist(int $ownerId, array $tracks): array
+    {
+        $ids = array_values(array_unique(array_map(fn (string $key) => explode('|', $key)[0], array_keys($tracks))));
+        $names = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            foreach ($this->revenue->releasesByIds($ownerId, $chunk) as $release) {
+                $primary = collect($release->metadata['artists'] ?? [])->firstWhere('role', 'primary');
+                $names[$release->id] = trim((string) ($primary['name'] ?? ''));
+            }
+        }
+        $artists = [];
+        foreach ($tracks as $key => $value) {
+            $name = $names[explode('|', $key)[0]] ?? '';
+            $current = $artists[$name] ?? [self::ZERO, 0];
+            $artists[$name] = [Decimal::add($current[0], $value[0]), $current[1] + $value[1]];
+        }
+
+        return $artists;
     }
 
     /** Totals for one of the owner's releases, with streams and artist Net per track. */
