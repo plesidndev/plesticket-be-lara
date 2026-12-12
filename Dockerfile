@@ -7,7 +7,7 @@ RUN apk add --no-cache \
     unzip \
     curl
 
-RUN docker-php-ext-install pdo pdo_pgsql gd zip
+RUN docker-php-ext-install pdo pdo_pgsql gd zip bcmath
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
@@ -23,7 +23,7 @@ FROM php:8.3-fpm-alpine
 
 RUN apk add --no-cache postgresql-dev libpng-dev libzip-dev nginx supervisor
 
-RUN docker-php-ext-install pdo pdo_pgsql gd zip opcache
+RUN docker-php-ext-install pdo pdo_pgsql gd zip bcmath opcache
 
 WORKDIR /var/www/html
 

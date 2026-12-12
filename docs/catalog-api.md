@@ -382,6 +382,9 @@ the archive. Temporary export files are deleted after the response is sent.
 
 ## Installation and operational boundaries
 
+Revenue money math needs PHP's `bcmath` extension (`ext-bcmath` in composer.json). The Docker image installs it, so
+**rebuild the image** (`docker compose build`) before deploying this version; native hosts must enable it.
+
 Run `php artisan migrate`, `php artisan db:seed --class=CatalogMasterDataSeeder`,
 and `php artisan config:clear` using PHP compatible with
 the installed Laravel dependencies (this implementation was tested on PHP 8.5).
@@ -405,6 +408,52 @@ Review feedback is available in the release's visible `history`; the frontend sh
 refresh it to display corrections and progress. No outbound email notifications or
 automated partner submissions are sent by this module.
 
+
+## Revenue reports, ledger and artist shares (admin)
+
+Paths are under `/api/admin/catalog/revenue`. Reading needs `catalog.view`; every change needs `catalog.manage`.
+Customers have no access. All money is returned as decimal **strings** in USD (ten decimals for report rows,
+two for shares); it is computed in PHP with bcmath, never with floats or SQL sums.
+
+| Method | Path | Body / purpose |
+|---|---|---|
+| POST | `/imports` | multipart `file` (`.xlsx`) and `accounted_month` (`YYYY-MM`). Parses, matches and keeps a **preview**; nothing reaches the ledger. 201 with the preview |
+| GET | `/imports` | List; filters `status`, `accounted_month`, `page`, `limit` |
+| GET | `/imports/{id}` | Totals, `store_totals` (Gross/Net per store), `summary_net` and `summary_net_source` (`sheet` or `admin`), `difference`, match counts, `blockers`, `ready_to_post` |
+| GET | `/imports/{id}/lines` | Rows with Gross, Net, fees and ONErpm share; `filter=unmatched|matched|ignored`, `page`, `limit` (1–200) |
+| PATCH | `/imports/{id}/lines/{line}` | `release_id` + `track_id` to map (the track must belong to the release, which must not be a draft), or `ignore: true`. With `apply_to_similar: true` (default **false**) the choice also applies to the other unmatched rows with the same ISRC, UPC and title (a blank or punctuation-only title is never similar); `also_updated` lists them. Preview only |
+| PATCH | `/imports/{id}` | `summary_net`: enter or correct the Summary Net total. Preview only |
+| POST | `/imports/{id}/post` | Post to the ledger (see below). 409 if already posted or discarded |
+| DELETE | `/imports/{id}` | Discard a preview: deletes the stored file, then its rows. If the file cannot be deleted the import stays a preview and the call returns 503, so it can be retried. 409 once posted |
+| GET/PUT | `/shares`, `/shares/default` | Read all shares; set the default (`share_pct`, 0–100, up to 2 decimals) |
+| PUT/DELETE | `/shares/accounts/{ownerId}`, `/shares/releases/{releaseId}` | Set or remove an override |
+
+**Report file.** The `Masters` sheet is read row by row, matching columns by header name. Required: `UPC`, `ISRC`,
+`Track Title`, `Store`, `Territory`, `Transaction Month`, `Accounted Date`, `Currency`, `Gross`, `Net`; `Currency` must
+be `USD`. Optional: `Album Title`, `Product Type`, `Sale Type`, `Fees`, `% Share`, `Quantity`, `Creations`, `Views`
+(counts may be negative). A bad cell returns 422 with its sheet row number; a corrupt or non-`.xlsx` file, a missing
+sheet or column, a number that does not fit its column (ten digits before the point, rows and totals), or more than `catalog.revenue.max_rows` rows (default 100000, `CATALOG_REVENUE_MAX_ROWS`; file size
+`CATALOG_REVENUE_MAX_FILE_KB`, default 50 MB) also return 422 and nothing is kept. The original is stored on the
+private catalog disk. Row numbers in errors are the worksheet's own. Excel stores numeric cells as doubles, so a
+number typed as a number cannot carry more than about 15 significant digits; text cells are read exactly. The `Summary` Net total is read when it can be found (a `Total` row under a `Net` column, or a
+number beside a `Net` label).
+
+**Matching.** Only identifiers an admin recorded for a release the distributor received are used: the `isrcs`,
+`video_isrc` and `upc` of a distribution record that has a partner `reference` (it keeps matching after the release is
+archived). ISRC is tried first, then UPC plus the track title. ISRC and UPC typed into a release by its creator are
+never match keys. A distribution record an admin entered, with a partner `reference`, is accepted as evidence of
+distribution on its own (admins are trusted; the release's status does not matter). The UPC and title fallback never
+chooses when the distributor UPC belongs to releases of more than one owner. Releases never distributed, or whose distribution record was cleared by a resubmission, stay
+unmatched, as does anything that could mean two releases or two tracks; an admin maps those by hand.
+
+**Posting** needs: no unmatched rows, a known Summary Net within 0.000001 of the rows' Net total (ignored rows
+included), and a default share. In one transaction: the share resolves release → account → default and is frozen with
+each row's artist Net; a previously posted import for the same accounted month is superseded and its live entries are
+reversed; then one `revenue` entry is added per owner × store × transaction month, rounded half away from zero to cents.
+Entries that round to 0.00 are skipped, so `|sum of ledger − sum of artist Net| ≤ 0.005 × (owner × store × month
+groups, counting the skipped ones)`. Only one import can be `posted` per accounted month (enforced by the database);
+a post that loses a race returns 409 and is rolled back entirely. The ledger is
+append-only: entries are never changed or deleted, and an entry can be reversed only once.
 
 ## Genre and language master data
 

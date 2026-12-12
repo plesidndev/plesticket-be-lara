@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AdminCatalogController;
+use App\Http\Controllers\Api\AdminCatalogRevenueController;
 use App\Http\Controllers\Api\AdminOperationsController;
 use App\Http\Controllers\Api\AdminOrderController;
 use App\Http\Controllers\Api\AdminSummaryController;
@@ -315,6 +316,26 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
         Route::get('/assets/{asset}', [AdminCatalogController::class, 'download'])->whereUuid('asset');
         Route::get('/submissions/{version}', [AdminCatalogController::class, 'submission'])->whereNumber('version');
         Route::get('/submissions/{version}/export', [AdminCatalogController::class, 'export'])->whereNumber('version')->middleware('throttle:catalog-export');
+    });
+});
+
+// Revenue reports, ledger posting and artist shares. Reading needs catalog.view; every change needs catalog.manage.
+Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::class.':admin'])->prefix('admin/catalog/revenue')->group(function () {
+    Route::get('/imports', [AdminCatalogRevenueController::class, 'index']);
+    Route::get('/imports/{import}', [AdminCatalogRevenueController::class, 'show'])->whereUuid('import');
+    Route::get('/imports/{import}/lines', [AdminCatalogRevenueController::class, 'lines'])->whereUuid('import');
+    Route::get('/shares', [AdminCatalogRevenueController::class, 'shares']);
+    Route::middleware('permission:catalog.manage')->group(function () {
+        Route::post('/imports', [AdminCatalogRevenueController::class, 'upload']);
+        Route::patch('/imports/{import}', [AdminCatalogRevenueController::class, 'update'])->whereUuid('import');
+        Route::delete('/imports/{import}', [AdminCatalogRevenueController::class, 'destroy'])->whereUuid('import');
+        Route::patch('/imports/{import}/lines/{line}', [AdminCatalogRevenueController::class, 'mapLine'])->whereUuid('import')->whereNumber('line');
+        Route::post('/imports/{import}/post', [AdminCatalogRevenueController::class, 'post'])->whereUuid('import');
+        Route::put('/shares/default', [AdminCatalogRevenueController::class, 'setDefaultShare']);
+        Route::put('/shares/accounts/{owner}', [AdminCatalogRevenueController::class, 'setAccountShare'])->whereNumber('owner');
+        Route::delete('/shares/accounts/{owner}', [AdminCatalogRevenueController::class, 'clearAccountShare'])->whereNumber('owner');
+        Route::put('/shares/releases/{release}', [AdminCatalogRevenueController::class, 'setReleaseShare'])->whereUuid('release');
+        Route::delete('/shares/releases/{release}', [AdminCatalogRevenueController::class, 'clearReleaseShare'])->whereUuid('release');
     });
 });
 
