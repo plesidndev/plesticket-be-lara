@@ -11,10 +11,11 @@ class CatalogTerritorySeeder extends Seeder
     public function run(): void
     {
         $rows = [];
+        $order = 0;
         foreach (CatalogTerritoryCodes::entries() as $code => $name) {
             $rows[] = [
                 'code' => $code, 'name' => $name, 'is_active' => true,
-                'sort_order' => $code === 'WORLD' ? 0 : 100,
+                'sort_order' => $order++,
                 'created_at' => now(), 'updated_at' => now(),
             ];
         }

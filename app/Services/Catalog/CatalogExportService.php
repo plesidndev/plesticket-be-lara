@@ -33,6 +33,9 @@ class CatalogExportService
             }
             $opened = true;
             $zip->addFromString('metadata.json', json_encode(['version' => $version, ...$snapshot], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+            $sheet = (new CatalogMetadataSheet)->build($snapshot);
+            $temporaryAssets[] = $sheet;
+            $zip->addFile($sheet, 'metadata.xlsx');
             $rows = [];
             $this->flatten(['version' => $version, ...$snapshot], '', $rows);
             $csv = fopen('php://temp', 'w+');
@@ -73,7 +76,7 @@ class CatalogExportService
             $reviewText = isset($snapshot['readiness_version'])
                 ? 'Audio technical headers and thresholds are checked at upload for new audio. Legacy audio may predate these checks. Video specifications, rights and cover licensing require human review.'
                 : 'Confirm audio/video technical specifications and rights before distribution.';
-            $zip->addFromString('README.txt', "PlesConnect catalog submission v{$version}\nUse metadata.csv for manual entry and metadata.json for structured reference.\nAsset filenames start with the asset ID listed in the metadata.\nThis export is a saved submission, not a live editable draft.\n{$reviewText}\n");
+            $zip->addFromString('README.txt', "PlesConnect catalog submission v{$version}\nUse metadata.xlsx (one row per track, columns in ONErpm form order) or metadata.csv for manual entry and metadata.json for structured reference.\nAsset filenames start with the asset ID listed in the metadata.\nThis export is a saved submission, not a live editable draft.\n{$reviewText}\n");
             if (! $zip->close()) {
                 throw new RuntimeException('Could not finish the export archive.');
             }

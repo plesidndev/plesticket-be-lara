@@ -4,18 +4,23 @@ namespace Tests\Feature;
 
 use App\Models\CatalogAsset;
 use App\Models\CatalogDsp;
+use App\Models\CatalogGenre;
 use App\Models\CatalogRelease;
 use App\Models\CatalogSubmission;
 use App\Models\User;
 use App\Services\Catalog\CatalogExportService;
+use App\Services\Catalog\CatalogMetadataSheet;
+use App\Services\Catalog\CatalogTimezoneChoices;
 use Database\Seeders\CatalogDspSeeder;
 use Database\Seeders\CatalogMasterDataSeeder;
 use Database\Seeders\CatalogTerritorySeeder;
 use Database\Seeders\CatalogTimezoneSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use OpenSpout\Reader\XLSX\Reader;
 use Tests\Support\CatalogAudio;
 use Tests\TestCase;
 use ZipArchive;
@@ -32,6 +37,8 @@ class CatalogApiTest extends TestCase
     {
         parent::setUp();
         $this->seed(CatalogMasterDataSeeder::class);
+        // Fixtures use tiny images; the real 3000 px minimum has its own focused tests below.
+        config()->set('catalog.min_artwork_px', 10);
         Storage::fake('catalog');
         config()->set('catalog.disk', 'catalog');
         $this->artist = User::factory()->create(['is_plesconnect_user' => true, 'is_organizer' => false, 'is_active' => true, 'role' => 'REGISTERED_USER']);
@@ -52,7 +59,7 @@ class CatalogApiTest extends TestCase
     public function test_minimal_drafts_allow_incomplete_metadata_but_submission_does_not(): void
     {
         $id = $this->draft()['id'];
-        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.artists', 'metadata.stores']);
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.artists'])->assertJsonMissingValidationErrors(['metadata.stores']);
         $this->assertDatabaseCount('catalog_submissions', 0);
         $this->getJson("/api/catalog/releases/$id")->assertJsonPath('data.status', 'draft');
     }
@@ -185,7 +192,7 @@ class CatalogApiTest extends TestCase
     {
         $metadata = $this->metadata();
         unset($metadata['tracks'], $metadata['release_type']);
-        $metadata += ['origin' => 'original', 'publishing' => 'none', 'contains_samples' => false, 'is_remix' => false, 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'none', 'contributors' => [['name' => 'Writer', 'role' => 'songwriter', 'legal_name' => 'Writer Legal Name']]];
+        $metadata += ['origin' => 'original', 'publishing' => 'none', 'contains_samples' => false, 'is_remix' => false, 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'human_no_ai', 'contributors' => [['name' => 'Writer', 'role' => 'songwriter', 'legal_name' => 'Writer Legal Name']]];
         $metadata['stores'] = ['apple_music_video'];
         $id = $this->draft($metadata, 'music_video')['id'];
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['assets.video']);
@@ -213,15 +220,31 @@ class CatalogApiTest extends TestCase
         $this->assertCount(0, Storage::disk('catalog')->allFiles());
     }
 
-    public function test_square_artwork_below_3000_pixels_is_accepted(): void
+    public function test_artwork_below_the_configured_minimum_is_rejected_and_the_minimum_is_exposed(): void
     {
+        $this->assertSame(3000, (require config_path('catalog.php'))['min_artwork_px']);
+        config()->set('catalog.min_artwork_px', 50);
         $id = $this->draft()['id'];
-        $this->postJson("/api/catalog/releases/$id/assets", [
-            'kind' => 'artwork',
-            'file' => UploadedFile::fake()->image('small.png', 5, 5),
-        ])->assertCreated();
-        $this->getJson('/api/catalog/options')->assertJsonPath('data.uploads.artwork.square', true)
-            ->assertJsonMissingPath('data.uploads.artwork.min_pixels');
+        $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->image('small.png', 49, 49)])
+            ->assertUnprocessable()->assertJsonValidationErrors('file')->assertJsonPath('errors.file.0', 'The cover must be square and at least 50 × 50 pixels.');
+        $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->image('wide.png', 60, 50)])->assertUnprocessable()->assertJsonValidationErrors('file');
+        $this->assertCount(0, Storage::disk('catalog')->allFiles());
+        $this->postJson("/api/catalog/releases/$id/assets", ['kind' => 'artwork', 'file' => UploadedFile::fake()->image('ok.png', 50, 50)])->assertCreated()
+            ->assertJsonPath('data.assets.0.technical', ['width' => 50, 'height' => 50]);
+        $this->getJson('/api/catalog/options')->assertJsonPath('data.uploads.artwork.square', true)->assertJsonPath('data.uploads.artwork.min_pixels', 50);
+    }
+
+    public function test_submit_rejects_a_current_cover_below_the_minimum_even_when_its_size_was_never_stored(): void
+    {
+        $id = $this->completeDraft()['id'];
+        config()->set('catalog.min_artwork_px', 50);
+        $errors = $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->json('errors');
+        $this->assertSame('The cover must be at least 50 × 50 pixels. Upload a larger image.', $errors['assets.artwork'][0]);
+        CatalogAsset::where('release_id', $id)->where('kind', 'artwork')->update(['technical' => null]);
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['assets.artwork']);
+        $this->assertDatabaseCount('catalog_submissions', 0);
+        config()->set('catalog.min_artwork_px', 10);
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
     }
 
     public function test_admin_exports_the_requested_snapshot_with_original_files(): void
@@ -242,6 +265,7 @@ class CatalogApiTest extends TestCase
             foreach (['metadata.tracks.0.origin', 'metadata.tracks.0.publishing', 'metadata.tracks.0.contributors.0.legal_name', 'technical.sample_rate'] as $field) {
                 $this->assertStringContainsString($field, $csv);
             }
+            $this->assertNotFalse($zip->getFromName('metadata.xlsx'));
             $this->assertStringContainsString('Audio technical headers', $zip->getFromName('README.txt'));
             foreach ($snapshot['assets'] as $asset) {
                 $contents = $zip->getFromName('assets/'.$asset['id'].'-'.$asset['original_name']);
@@ -374,10 +398,10 @@ class CatalogApiTest extends TestCase
     public function test_admin_master_choices_keep_canonical_territory_and_timezone_codes(): void
     {
         $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/territories')->assertOk()
-            ->assertJsonFragment(['code' => 'ID', 'name' => 'Indonesia'])->assertJsonCount(250, 'code_options');
+            ->assertJsonFragment(['code' => 'ANZ', 'name' => 'Australia/New Zealand'])->assertJsonCount(11, 'code_options');
         $zones = $this->getJson('/api/admin/catalog/timezones')->assertOk()->json('code_options');
         $this->assertContains(['code' => 'Asia/Jakarta', 'name' => 'Asia/Jakarta'], $zones);
-        $this->postJson('/api/admin/catalog/territories', ['name' => 'Indonesia'])->assertUnprocessable()->assertJsonValidationErrors('code');
+        $this->postJson('/api/admin/catalog/territories', ['name' => 'Oceania'])->assertUnprocessable()->assertJsonValidationErrors('code');
         $this->postJson('/api/admin/catalog/timezones', ['name' => 'Asia/Jakarta'])->assertUnprocessable()->assertJsonValidationErrors('code');
     }
 
@@ -391,9 +415,10 @@ class CatalogApiTest extends TestCase
         $this->patchJson('/api/admin/catalog/genres/shoegaze', ['code' => 'other'])->assertUnprocessable();
         $this->patchJson('/api/admin/catalog/languages/missing', ['name' => 'Missing'])->assertNotFound();
         $this->patchJson('/api/admin/catalog/genres/pop', ['is_active' => false, 'name' => 'Popular Music'])->assertOk();
+        $genres = CatalogGenre::count();
         $this->seed(CatalogMasterDataSeeder::class);
         $this->assertDatabaseHas('catalog_genres', ['code' => 'pop', 'name' => 'Popular Music', 'is_active' => false]);
-        $this->assertDatabaseCount('catalog_genres', 23);
+        $this->assertDatabaseCount('catalog_genres', $genres);
     }
 
     public function test_admin_can_add_dsps_and_options_immediately_use_database_destinations(): void
@@ -407,7 +432,7 @@ class CatalogApiTest extends TestCase
         foreach ([[], ['podcast'], ['music', 'music']] as $types) {
             $this->patchJson('/api/admin/catalog/dsps/new_dsp', ['supported_types' => $types])->assertUnprocessable();
         }
-        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/dsps')->assertOk()->assertJsonCount(11, 'data')->assertJsonFragment(['code' => 'new_dsp']);
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/dsps')->assertOk()->assertJsonCount(44, 'data')->assertJsonFragment(['code' => 'new_dsp']);
         $options = $this->getJson('/api/catalog/options')->assertOk()->json('data');
         $this->assertContains('new_dsp', $options['music_stores']);
         $this->assertContains('new_dsp', $options['video_stores']);
@@ -423,12 +448,15 @@ class CatalogApiTest extends TestCase
         $id = $this->completeDraft()['id'];
         $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/dsps/spotify', ['name' => 'Spotify custom', 'is_active' => false])->assertOk();
         $this->seed(CatalogDspSeeder::class);
-        $this->assertDatabaseCount('catalog_dsps', 10);
+        $this->assertDatabaseCount('catalog_dsps', 43);
         $this->assertDatabaseHas('catalog_dsps', ['code' => 'spotify', 'name' => 'Spotify custom', 'is_active' => false]);
         $this->getJson('/api/admin/catalog/dsps')->assertOk()->assertJsonFragment(['code' => 'spotify']);
         $this->actingAs($this->artist, 'api')->getJson('/api/catalog/dsps')->assertOk()->assertJsonMissing(['code' => 'spotify']);
         $this->assertNotContains('spotify', $this->getJson('/api/catalog/options')->json('data.music_stores'));
-        $this->patchJson("/api/catalog/releases/$id", ['metadata' => ['stores' => ['spotify']]])->assertUnprocessable();
+        // Draft saves tolerate a value that is already saved; choosing it anew, or submitting, does not.
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => ['stores' => ['spotify']]])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/dsps/deezer', ['is_active' => false])->assertOk();
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$id", ['metadata' => ['stores' => ['deezer']]])->assertUnprocessable()->assertJsonValidationErrors(['metadata.stores.0']);
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.stores.0']);
     }
 
@@ -489,18 +517,16 @@ class CatalogApiTest extends TestCase
         $this->assertDatabaseCount('catalog_labels', 0);
     }
 
-    public function test_new_metadata_is_optional_on_save_but_required_on_submit(): void
+    public function test_hidden_rights_fields_are_optional_on_save_and_on_submit(): void
     {
         $metadata = $this->metadata();
         foreach (['origin', 'publishing', 'contains_samples', 'is_remix'] as $key) {
             unset($metadata['tracks'][0][$key]);
         }
         $metadata['contributors'] = [['name' => 'Legacy Director', 'role' => 'director']];
-        $id = $this->draft($metadata)['id'];
+        $id = $this->completeDraft($metadata)['id'];
         $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
-        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
-            'metadata.tracks.0.origin', 'metadata.tracks.0.publishing', 'metadata.tracks.0.contains_samples', 'metadata.tracks.0.is_remix',
-        ]);
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk()->assertJsonPath('data.metadata.contributors.0.role', 'director');
     }
 
     public function test_conditional_rights_and_credit_rules_only_block_submission(): void
@@ -515,29 +541,32 @@ class CatalogApiTest extends TestCase
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
             'metadata.tracks.0.original_artist', 'metadata.tracks.0.original_title', 'metadata.tracks.0.cover_license_confirmed',
             'metadata.tracks.0.publisher_name', 'metadata.tracks.0.samples_cleared', 'metadata.tracks.0.contributors',
-            'metadata.tracks.0.contributors.0.legal_name', 'metadata.tracks.0.contributors.1.instrument',
-            'metadata.contributors.0.legal_name', 'metadata.contributors.1.instrument',
-        ]);
+            'metadata.tracks.0.contributors.1.instrument', 'metadata.contributors.1.instrument',
+        ])->assertJsonMissingValidationErrors(['metadata.tracks.0.contributors.0.legal_name', 'metadata.contributors.0.legal_name']);
         $metadata['tracks'][0] += ['original_artist' => 'Original Artist', 'original_title' => 'Original Song', 'cover_license_confirmed' => true, 'publisher_name' => 'Publisher', 'samples_cleared' => true];
-        $metadata['tracks'][0]['contributors'][0]['legal_name'] = 'Original Writer';
         $metadata['tracks'][0]['contributors'][1]['instrument'] = 'guitar';
         $metadata['tracks'][0]['contributors'][] = ['name' => 'Remixer', 'role' => 'remixer'];
-        $metadata['contributors'][0]['legal_name'] = 'Release Writer Legal Name';
         $metadata['contributors'][1]['instrument'] = 'piano';
         $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
         $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
     }
 
-    public function test_label_fallback_and_audio_specs_are_frozen_in_submission(): void
+    public function test_label_is_required_and_audio_specs_are_frozen_in_submission(): void
     {
-        $id = $this->completeDraft()['id'];
-        $this->postJson("/api/catalog/releases/$id/submit")->assertOk()->assertJsonPath('data.metadata.label', 'My Artist');
+        $metadata = $this->metadata();
+        unset($metadata['label']);
+        $id = $this->completeDraft($metadata)['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.label']);
+        $this->assertDatabaseCount('catalog_submissions', 0);
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => ['label' => 'Ples Music'] + $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk()->assertJsonPath('data.metadata.label', 'Ples Music');
         $snapshot = $this->getJson("/api/catalog/releases/$id/submissions/1")->json('data.snapshot');
         $audio = collect($snapshot['assets'])->firstWhere('kind', 'audio');
         $this->assertSame(44100, $audio['technical']['sample_rate']);
         $this->assertSame(16, $audio['technical']['bit_depth']);
-        $this->assertSame('My Artist', $snapshot['metadata']['label']);
-        $this->actingAs($this->admin, 'api')->getJson("/api/admin/catalog/releases/$id")->assertOk()->assertJsonFragment(['label_defaulted' => true]);
+        $this->assertSame('Ples Music', $snapshot['metadata']['label']);
+        $this->assertSame(2, $snapshot['readiness_version']);
+        $this->actingAs($this->admin, 'api')->getJson("/api/admin/catalog/releases/$id")->assertOk()->assertJsonMissing(['label_defaulted' => true]);
     }
 
     public function test_audio_threshold_failures_do_not_replace_current_audio(): void
@@ -636,11 +665,20 @@ class CatalogApiTest extends TestCase
     public function test_readiness_options_are_exposed(): void
     {
         $options = $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->assertOk()->json('data');
-        foreach (['origins', 'publishing', 'artist_roles', 'contributor_roles', 'video_contributor_roles', 'performer_instruments', 'release_type_rules'] as $key) {
+        foreach (['origins', 'publishing', 'artist_roles', 'contributor_roles', 'video_contributor_roles', 'instruments', 'contributor_role_groups', 'pricing_tiers', 'store_groups', 'release_type_rules'] as $key) {
             $this->assertArrayHasKey($key, $options);
         }
         $this->assertSame(config('catalog.audio.min_sample_rate'), $options['uploads']['audio']['min_sample_rate']);
-        $this->assertContains('remixer', $options['contributor_roles']);
+        $this->assertSame(['human_no_ai', 'human_ai_assisted', 'human_partially_ai', 'fully_ai'], $options['ai_usage']);
+        $this->assertSame(['no', 'yes'], $options['explicit']);
+        $this->assertSame(['primary', 'performer', 'featuring', 'remixer'], $options['artist_roles']);
+        $this->assertSame(['LOW', 'MID', 'HIGH', 'CUSTOM'], $options['pricing_tiers']);
+        $this->assertCount(16, $options['contributor_roles']);
+        $this->assertContains('musician', $options['contributor_roles']);
+        $this->assertNotContains('remixer', $options['contributor_roles']);
+        $this->assertContains('director', $options['video_contributor_roles']);
+        $this->assertArrayNotHasKey('performer_instruments', $options);
+        $this->assertSame(['code', 'name', 'is_active', 'sort_order'], array_keys($options['instruments'][0]));
     }
 
     public function test_flac_and_extensible_wav_uploads_store_technical_data(): void
@@ -696,7 +734,7 @@ class CatalogApiTest extends TestCase
     {
         $metadata = $this->metadata();
         unset($metadata['release_type'], $metadata['tracks']);
-        $metadata += ['explicit' => 'no', 'ai_usage' => 'none', 'instrumental' => false, 'origin' => 'cover', 'publishing' => 'publisher', 'contains_samples' => true, 'is_remix' => true, 'contributors' => [['name' => 'Writer', 'role' => 'songwriter'], ['name' => 'Player', 'role' => 'performer']]];
+        $metadata += ['explicit' => 'no', 'ai_usage' => 'human_no_ai', 'instrumental' => false, 'origin' => 'cover', 'publishing' => 'publisher', 'contains_samples' => true, 'is_remix' => true, 'contributors' => [['name' => 'Writer', 'role' => 'songwriter'], ['name' => 'Player', 'role' => 'performer']]];
         $metadata['stores'] = ['apple_music_video'];
         $id = $this->draft($metadata, 'music_video')['id'];
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
@@ -709,23 +747,23 @@ class CatalogApiTest extends TestCase
     {
         return [
             'release_type' => 'single', 'artists' => [['name' => 'My Artist', 'role' => 'primary']],
-            'primary_genre' => 'Pop', 'language' => 'Indonesian',
+            'primary_genre' => 'Pop', 'language' => 'Indonesian', 'label' => 'My Artist',
             'copyright_year' => 2026, 'copyright_owner' => 'My Artist', 'recording_year' => 2026, 'recording_owner' => 'My Artist',
             'release_date' => now()->addMonth()->format('Y-m-d'), 'territories' => ['WORLD'], 'stores' => ['spotify'], 'rights_confirmed' => true,
             'tracks' => [[
                 'id' => (string) Str::uuid(), 'title' => 'My track', 'artists' => [['name' => 'My Artist', 'role' => 'primary']],
                 'contributors' => [['name' => 'Writer Name', 'role' => 'songwriter', 'legal_name' => 'Writer Legal Name']],
                 'origin' => 'original', 'publishing' => 'none', 'contains_samples' => false, 'is_remix' => false,
-                'language' => 'Indonesian', 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'none',
+                'language' => 'Indonesian', 'explicit' => 'no', 'instrumental' => false, 'ai_usage' => 'human_no_ai',
             ]],
         ];
     }
 
-    public function test_timezone_lookup_returns_runtime_iana_identifiers_and_validates_release_time(): void
+    public function test_timezone_lookup_returns_the_onerpm_entries_and_validates_release_time(): void
     {
-        $count = count(\DateTimeZone::listIdentifiers(\DateTimeZone::ALL));
+        $count = 37;
         $this->actingAs($this->artist, 'api')->getJson('/api/catalog/timezones')->assertOk()->assertJsonCount($count, 'data')
-            ->assertJsonPath('data.0.code', 'UTC')->assertJsonFragment(['code' => 'Asia/Jakarta', 'name' => 'Asia / Jakarta']);
+            ->assertJsonPath('data.0.code', 'Pacific/Kwajalein')->assertJsonFragment(['code' => 'Asia/Jakarta', 'name' => '(GMT +7:00) Bangkok, Hanoi, Jakarta']);
         $this->getJson('/api/catalog/options')->assertOk()->assertJsonCount($count, 'data.timezones');
         $draft = $this->draft(['release_time' => '09:00', 'timezone' => 'Asia/Jakarta']);
         $this->assertSame('Asia/Jakarta', $draft['metadata']['timezone']);
@@ -743,11 +781,11 @@ class CatalogApiTest extends TestCase
         $this->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['is_active' => false])->assertForbidden();
         $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['name' => 'Jakarta', 'sort_order' => 1])->assertOk()->assertJsonPath('data.code', 'Asia/Jakarta');
         $this->patchJson('/api/admin/catalog/timezones/Asia%2FJakarta', ['is_active' => false])->assertOk();
-        $this->patchJson('/api/admin/catalog/timezones/America/Argentina/Buenos_Aires', ['sort_order' => 2])->assertOk();
+        $this->patchJson('/api/admin/catalog/timezones/America/Sao_Paulo', ['sort_order' => 2])->assertOk();
         $this->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['code' => 'Asia/Singapore'])->assertUnprocessable();
         $this->patchJson('/api/admin/catalog/timezones/Not/A_Zone', ['name' => 'Missing'])->assertNotFound();
         $this->postJson('/api/admin/catalog/timezones', ['code' => 'Not/A_Zone', 'name' => 'Invalid'])->assertUnprocessable();
-        $this->postJson('/api/admin/catalog/timezones', ['code' => 'UTC', 'name' => 'Duplicate'])->assertUnprocessable();
+        $this->postJson('/api/admin/catalog/timezones', ['code' => 'Asia/Tokyo', 'name' => 'Duplicate'])->assertUnprocessable();
         $this->getJson('/api/admin/catalog/timezones')->assertOk()->assertJsonFragment(['code' => 'Asia/Jakarta', 'name' => 'Jakarta', 'is_active' => false, 'sort_order' => 1]);
     }
 
@@ -759,10 +797,12 @@ class CatalogApiTest extends TestCase
         $id = $this->completeDraft($metadata)['id'];
         $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['is_active' => false, 'name' => 'Jakarta custom'])->assertOk();
         $this->seed(CatalogTimezoneSeeder::class);
-        $this->assertDatabaseCount('catalog_timezones', count(\DateTimeZone::listIdentifiers(\DateTimeZone::ALL)));
+        $this->assertDatabaseCount('catalog_timezones', 37);
         $this->assertDatabaseHas('catalog_timezones', ['code' => 'Asia/Jakarta', 'is_active' => false, 'name' => 'Jakarta custom']);
         $this->actingAs($this->artist, 'api')->getJson('/api/catalog/timezones')->assertOk()->assertJsonMissing(['code' => 'Asia/Jakarta']);
-        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertUnprocessable()->assertJsonValidationErrors(['metadata.timezone']);
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/timezones/Asia/Tokyo', ['is_active' => false])->assertOk();
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$id", ['metadata' => ['timezone' => 'Asia/Tokyo'] + $metadata])->assertUnprocessable()->assertJsonValidationErrors(['metadata.timezone']);
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.timezone']);
         $this->assertDatabaseCount('catalog_submissions', 0);
     }
@@ -776,63 +816,439 @@ class CatalogApiTest extends TestCase
         $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
         $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['name' => 'Jakarta renamed'])->assertOk();
         $this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases/$id/submissions/1")->assertOk()->assertJsonFragment([
-            'field' => 'metadata.timezone', 'code' => 'Asia/Jakarta', 'name' => 'Asia / Jakarta',
+            'field' => 'metadata.timezone', 'code' => 'Asia/Jakarta', 'name' => '(GMT +7:00) Bangkok, Hanoi, Jakarta',
         ]);
     }
 
-    public function test_territory_master_lists_countries_and_world_and_rejects_invalid_selections(): void
+    public function test_territory_master_lists_the_onerpm_regions_and_rejects_invalid_selections(): void
     {
-        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/territories')->assertOk()->assertJsonCount(250, 'data')
-            ->assertJsonPath('data.0.code', 'WORLD')->assertJsonFragment(['code' => 'ID', 'name' => 'Indonesia']);
-        $this->getJson('/api/catalog/options')->assertOk()->assertJsonCount(250, 'data.territories');
-        $draft = $this->draft(['territories' => ['ID', 'SG']]);
-        $this->assertSame(['ID', 'SG'], $draft['metadata']['territories']);
-        foreach ([['ZZ'], ['id'], ['Indonesia'], ['WORLD', 'ID'], ['ID', 'ID']] as $territories) {
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/territories')->assertOk()->assertJsonCount(11, 'data')
+            ->assertJsonPath('data.0.code', 'WORLD')->assertJsonFragment(['code' => 'ANZ', 'name' => 'Australia/New Zealand']);
+        $this->getJson('/api/catalog/options')->assertOk()->assertJsonCount(11, 'data.territories');
+        $draft = $this->draft(['territories' => ['ANZ']]);
+        $this->assertSame(['ANZ'], $draft['metadata']['territories']);
+        foreach ([['ZZ'], ['anz'], ['Australia'], ['WORLD', 'US'], ['ANZ', 'ANZ'], ['ID'], []] as $territories) {
             $this->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'Invalid', 'metadata' => ['territories' => $territories]])->assertUnprocessable();
         }
-        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/FR', ['name' => 'ZZ'])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/EUROPE', ['name' => 'ZZ'])->assertOk();
         $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'Invalid', 'metadata' => ['territories' => ['ZZ']]])->assertUnprocessable();
     }
 
-    public function test_territory_deactivation_is_enforced_on_save_and_submission_and_survives_reseeding(): void
+    public function test_territory_deactivation_is_enforced_for_new_values_and_survives_reseeding(): void
     {
         $metadata = $this->metadata();
-        $metadata['territories'] = ['ID', 'SG'];
+        $metadata['territories'] = ['ANZ'];
         $id = $this->completeDraft($metadata)['id'];
-        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/ID', ['is_active' => false, 'name' => 'Indonesia custom', 'sort_order' => 10])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/ANZ', ['is_active' => false, 'name' => 'Oceania custom', 'sort_order' => 10])->assertOk();
         $this->seed(CatalogTerritorySeeder::class);
-        $this->assertDatabaseCount('catalog_territories', 250);
-        $this->assertDatabaseHas('catalog_territories', ['code' => 'ID', 'name' => 'Indonesia custom', 'is_active' => false, 'sort_order' => 10]);
-        $this->getJson('/api/admin/catalog/territories')->assertOk()->assertJsonCount(250, 'data');
-        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/territories')->assertOk()->assertJsonMissing(['code' => 'ID']);
+        $this->assertDatabaseCount('catalog_territories', 11);
+        $this->assertDatabaseHas('catalog_territories', ['code' => 'ANZ', 'name' => 'Oceania custom', 'is_active' => false, 'sort_order' => 10]);
+        $this->getJson('/api/admin/catalog/territories')->assertOk()->assertJsonCount(11, 'data');
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/territories')->assertOk()->assertJsonMissing(['code' => 'ANZ']);
+        // Submission is strict; an unchanged saved value is tolerated on a draft save, a new one is not.
         $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.territories.0']);
-        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertUnprocessable();
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/JP', ['is_active' => false])->assertOk();
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$id", ['metadata' => ['territories' => ['JP']] + $metadata])->assertUnprocessable();
         $this->assertDatabaseCount('catalog_submissions', 0);
     }
 
     public function test_territory_names_are_preserved_in_submitted_snapshots(): void
     {
         $metadata = $this->metadata();
-        $metadata['territories'] = ['ID'];
+        $metadata['territories'] = ['ANZ'];
         $id = $this->completeDraft($metadata)['id'];
         $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
-        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/ID', ['name' => 'Indonesia renamed'])->assertOk();
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/territories/ANZ', ['name' => 'Oceania renamed'])->assertOk();
         $this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases/$id/submissions/1")->assertOk()->assertJsonFragment([
-            'field' => 'metadata.territories.0', 'code' => 'ID', 'name' => 'Indonesia',
+            'field' => 'metadata.territories.0', 'code' => 'ANZ', 'name' => 'Australia/New Zealand',
         ]);
     }
 
     public function test_territory_admin_endpoints_require_admin_and_known_immutable_codes(): void
     {
         $this->actingAs($this->artist, 'api')->getJson('/api/admin/catalog/territories')->assertForbidden();
-        $this->patchJson('/api/admin/catalog/territories/ID', ['is_active' => false])->assertForbidden();
+        $this->patchJson('/api/admin/catalog/territories/US', ['is_active' => false])->assertForbidden();
         $this->postJson('/api/admin/catalog/territories', ['code' => 'ZZ', 'name' => 'Invalid'])->assertForbidden();
         $this->actingAs($this->admin, 'api')->postJson('/api/admin/catalog/territories', ['code' => 'ZZ', 'name' => 'Invalid'])->assertUnprocessable();
-        $this->postJson('/api/admin/catalog/territories', ['code' => 'ID', 'name' => 'Duplicate'])->assertUnprocessable();
-        $this->patchJson('/api/admin/catalog/territories/ID', ['code' => 'SG'])->assertUnprocessable();
-        $this->patchJson('/api/admin/catalog/territories/ID', ['name' => 'Singapore'])->assertUnprocessable();
+        $this->postJson('/api/admin/catalog/territories', ['code' => 'ID', 'name' => 'Indonesia'])->assertUnprocessable();
+        $this->postJson('/api/admin/catalog/territories', ['code' => 'US', 'name' => 'Duplicate'])->assertUnprocessable();
+        $this->patchJson('/api/admin/catalog/territories/US', ['code' => 'CA'])->assertUnprocessable();
+        $this->patchJson('/api/admin/catalog/territories/US', ['name' => 'Canada'])->assertUnprocessable();
         $this->patchJson('/api/admin/catalog/territories/WORLD', ['is_active' => false])->assertOk();
         $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'Worldwide unavailable', 'metadata' => ['territories' => ['WORLD']]])->assertUnprocessable();
+    }
+
+    public function test_legacy_drafts_reload_mapped_and_save_unchanged_legacy_values_but_not_new_ones(): void
+    {
+        $id = $this->draft($this->metadata())['id'];
+        $release = CatalogRelease::findOrFail($id);
+        $legacy = $release->metadata;
+        $legacy['artists'][] = ['name' => 'Guest', 'role' => 'featured'];
+        $legacy['territories'] = ['ID'];
+        $legacy['pricing_tier'] = 'standard';
+        $legacy['tracks'][0]['title'] = str_repeat('T', 250);
+        $legacy['tracks'][0]['ai_usage'] = 'none';
+        $legacy['tracks'][0]['explicit'] = 'clean';
+        $legacy['tracks'][0]['contributors'] = [['name' => 'Writer', 'role' => 'composer'], ['name' => 'Player', 'role' => 'performer', 'instrument' => 'Not a real instrument']];
+        $release->metadata = $legacy;
+        $release->save();
+
+        $loaded = $this->getJson("/api/catalog/releases/$id")->assertOk()
+            ->assertJsonPath('data.metadata.artists.1.role', 'featuring')
+            ->assertJsonPath('data.metadata.tracks.0.ai_usage', 'human_no_ai')
+            ->assertJsonPath('data.metadata.tracks.0.explicit', 'clean')
+            ->assertJsonPath('data.metadata.tracks.0.contributors.0.role', 'songwriter')
+            ->assertJsonPath('data.metadata.tracks.0.contributors.1.role', 'musician')->json('data.metadata');
+        $this->patchJson("/api/catalog/releases/$id", ['title' => 'Still editable', 'metadata' => $loaded])->assertOk();
+        $saved = CatalogRelease::findOrFail($id)->metadata;
+        $this->assertSame(['ID'], $saved['territories']);
+        $this->assertSame('standard', $saved['pricing_tier']);
+        $this->assertSame(250, strlen($saved['tracks'][0]['title']));
+        $this->assertSame('clean', $saved['tracks'][0]['explicit']);
+        $this->assertSame('Not a real instrument', $saved['tracks'][0]['contributors'][1]['instrument']);
+        $this->assertSame('human_no_ai', $saved['tracks'][0]['ai_usage']);
+
+        foreach ([
+            'metadata.tracks.0.title' => fn (array $m) => data_set($m, 'tracks.0.title', str_repeat('T', 251)),
+            'metadata.tracks.0.explicit' => fn (array $m) => data_set($m, 'tracks.0.explicit', 'maybe'),
+            'metadata.territories.0' => fn (array $m) => data_set($m, 'territories', ['SG']),
+            'metadata.pricing_tier' => fn (array $m) => data_set($m, 'pricing_tier', 'premium'),
+            'metadata.tracks.0.contributors.1.instrument' => fn (array $m) => data_set($m, 'tracks.0.contributors.1.instrument', 'Not an instrument'),
+        ] as $field => $change) {
+            $this->patchJson("/api/catalog/releases/$id", ['metadata' => $change($loaded)])->assertUnprocessable()->assertJsonValidationErrors([$field]);
+        }
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
+            'metadata.tracks.0.title', 'metadata.tracks.0.explicit', 'metadata.pricing_tier',
+        ]);
+        $loaded['tracks'][0]['title'] = 'Short title';
+        $loaded['tracks'][0]['explicit'] = 'yes';
+        $loaded['pricing_tier'] = 'LOW';
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $loaded])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors([
+            'metadata.territories.0', 'metadata.tracks.0.contributors.1.instrument',
+        ]);
+        $this->assertDatabaseCount('catalog_submissions', 0);
+    }
+
+    public function test_old_submission_snapshots_are_never_rewritten(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $submission = CatalogSubmission::where('release_id', $id)->firstOrFail();
+        $snapshot = $submission->snapshot;
+        unset($snapshot['readiness_version']);
+        $snapshot['metadata']['artists'][] = ['name' => 'Guest', 'role' => 'featured'];
+        $snapshot['metadata']['tracks'][0]['ai_usage'] = 'none';
+        $snapshot['metadata']['tracks'][0]['explicit'] = 'clean';
+        $snapshot['metadata']['territories'] = ['ID'];
+        $submission->update(['snapshot' => $snapshot]);
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'changes_requested', 'version' => 1, 'message' => 'Fix it.'])->assertOk();
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$id", ['metadata' => ['label' => 'Another label'] + $this->getJson("/api/catalog/releases/$id")->json('data.metadata')])->assertOk();
+        $this->getJson("/api/catalog/releases/$id/submissions/1")->assertOk()
+            ->assertJsonPath('data.snapshot.metadata.tracks.0.ai_usage', 'none')
+            ->assertJsonPath('data.snapshot.metadata.tracks.0.explicit', 'clean')
+            ->assertJsonPath('data.snapshot.metadata.artists.1.role', 'featured');
+        $this->assertSame($snapshot, $submission->fresh()->snapshot);
+        $path = app(CatalogExportService::class)->build($id, 1, $this->admin->id);
+        unlink($path);
+    }
+
+    public function test_reseeding_adds_onerpm_entries_without_touching_existing_or_edited_ones(): void
+    {
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/genres/afrobeat', ['name' => 'Afrobeat custom', 'is_active' => false])->assertOk();
+        $this->patchJson('/api/admin/catalog/languages/afrikaans', ['name' => 'Afrikaans custom'])->assertOk();
+        $this->patchJson('/api/admin/catalog/dsps/boomplay', ['group' => 'ringtone', 'sort_order' => 7])->assertOk()->assertJsonPath('data.group', 'ringtone');
+        $counts = fn () => [CatalogGenre::count(), DB::table('catalog_languages')->count(), DB::table('catalog_instruments')->count(), CatalogDsp::count()];
+        $before = $counts();
+        $this->seed(CatalogMasterDataSeeder::class);
+        $this->seed(CatalogMasterDataSeeder::class);
+        $this->assertSame($before, $counts());
+        $this->assertDatabaseHas('catalog_genres', ['code' => 'afrobeat', 'name' => 'Afrobeat custom', 'is_active' => false]);
+        $this->assertDatabaseHas('catalog_languages', ['code' => 'afrikaans', 'name' => 'Afrikaans custom']);
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'boomplay', 'sort_order' => 7, 'group' => 'ringtone']);
+        // ONErpm names that already exist under another code are not duplicated; legacy codes stay.
+        $this->assertSame(1, DB::table('catalog_languages')->where('name', 'Indonesian')->count());
+        $this->assertDatabaseHas('catalog_genres', ['code' => 'hip-hop-rap', 'name' => 'Hip-Hop/Rap']);
+        $this->assertDatabaseMissing('catalog_genres', ['code' => 'hip_hop_rap']);
+        $this->assertDatabaseHas('catalog_genres', ['code' => 'pop', 'name' => 'Pop', 'is_active' => true]);
+        $this->assertDatabaseHas('catalog_genres', ['code' => 'dangdut', 'is_active' => true]);
+        $this->assertDatabaseMissing('catalog_dsps', ['code' => 'itunes']);
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'youtube', 'group' => 'essentials']);
+        $this->assertSame(['music'], CatalogDsp::findOrFail('youtube')->supported_types);
+        // Existing destinations gain ONErpm's group once; unrelated ones stay ungrouped.
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'apple_music', 'group' => 'essentials']);
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'spotify', 'group' => 'essentials']);
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'tidal', 'group' => null]);
+        $this->assertSame(['essentials' => 31, 'neighbouring_rights' => 2, 'ringtone' => 4], CatalogDsp::whereNotNull('group')->get()->countBy('group')->sortKeys()->all());
+        $this->assertDatabaseHas('catalog_dsps', ['code' => 'lissen', 'group' => null]);
+        $this->assertContains('guitar', DB::table('catalog_instruments')->pluck('code')->all());
+    }
+
+    public function test_store_group_is_admin_editable_and_validated(): void
+    {
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/dsps/spotify', ['group' => 'essentials'])->assertOk()->assertJsonPath('data.group', 'essentials');
+        $this->patchJson('/api/admin/catalog/dsps/spotify', ['group' => null])->assertOk()->assertJsonPath('data.group', null);
+        $this->patchJson('/api/admin/catalog/dsps/spotify', ['group' => 'premium'])->assertUnprocessable()->assertJsonValidationErrors('group');
+        $this->patchJson('/api/admin/catalog/genres/pop', ['group' => 'essentials'])->assertUnprocessable()->assertJsonValidationErrors('group');
+        $dsp = $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->assertOk()->json('data.dsps.0');
+        $this->assertEqualsCanonicalizing(['code', 'name', 'is_active', 'sort_order', 'logo_url', 'supported_types', 'group'], array_keys($dsp));
+    }
+
+    public function test_region_migration_deactivates_countries_once_and_keeps_admin_ordering(): void
+    {
+        foreach ([['ID', 'Indonesia', 100], ['US', 'United States', 100]] as [$code, $name, $order]) {
+            DB::table('catalog_territories')->updateOrInsert(['code' => $code], ['name' => $name, 'is_active' => true, 'sort_order' => $order, 'created_at' => now(), 'updated_at' => now()]);
+        }
+        DB::table('catalog_territories')->where('code', 'CA')->update(['sort_order' => 55]);
+        $migration = require database_path('migrations/2026_12_12_024023_activate_onerpm_regions_in_catalog_territories.php');
+        $migration->up();
+        $this->assertDatabaseHas('catalog_territories', ['code' => 'ID', 'is_active' => false]);
+        $this->assertDatabaseHas('catalog_territories', ['code' => 'US', 'is_active' => true, 'sort_order' => 1]);
+        $this->assertDatabaseHas('catalog_territories', ['code' => 'CA', 'is_active' => true, 'sort_order' => 55]);
+        $this->assertSame(11, DB::table('catalog_territories')->where('is_active', true)->count());
+    }
+
+    public function test_onerpm_vocabulary_is_validated_when_saving_drafts(): void
+    {
+        $base = $this->metadata();
+        $save = fn (array $changes) => $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'Vocab', 'metadata' => array_replace_recursive($base, $changes)]);
+        $save(['tracks' => [['ai_usage' => 'none']]])->assertCreated()->assertJsonPath('data.metadata.tracks.0.ai_usage', 'human_no_ai');
+        foreach (['human_ai_assisted', 'human_partially_ai', 'fully_ai'] as $value) {
+            $save(['tracks' => [['ai_usage' => $value]]])->assertCreated();
+        }
+        $save(['tracks' => [['ai_usage' => 'robot']]])->assertUnprocessable()->assertJsonValidationErrors('metadata.tracks.0.ai_usage');
+        $save(['tracks' => [['explicit' => 'clean']]])->assertUnprocessable()->assertJsonValidationErrors('metadata.tracks.0.explicit');
+        $save(['tracks' => [['title' => str_repeat('a', 200)]]])->assertCreated();
+        $save(['tracks' => [['title' => str_repeat('a', 201)]]])->assertUnprocessable()->assertJsonValidationErrors('metadata.tracks.0.title');
+        $save(['pricing_tier' => 'mid', 'short_clips' => true])->assertCreated()->assertJsonPath('data.metadata.pricing_tier', 'MID')->assertJsonPath('data.metadata.short_clips', true);
+        $save(['pricing_tier' => 'bogus'])->assertUnprocessable()->assertJsonValidationErrors('metadata.pricing_tier');
+        $save(['short_clips' => 'sometimes'])->assertUnprocessable()->assertJsonValidationErrors('metadata.short_clips');
+        $save(['territories' => ['WORLD', 'US']])->assertUnprocessable()->assertJsonValidationErrors('metadata.territories');
+        $save(['artists' => [1 => ['name' => 'Old guest', 'role' => 'featured']]])->assertCreated()->assertJsonPath('data.metadata.artists.1.role', 'featuring');
+        foreach (['performer', 'featuring', 'remixer'] as $role) {
+            $save(['artists' => [1 => ['name' => 'Guest', 'role' => $role]]])->assertCreated();
+        }
+        $save(['artists' => [1 => ['name' => 'Guest', 'role' => 'conductor']]])->assertUnprocessable()->assertJsonValidationErrors('metadata.artists.1.role');
+        $credits = fn (array $people) => ['tracks' => [['contributors' => $people]]];
+        $save($credits([['name' => 'Mixer', 'role' => 'mixing_engineer'], ['name' => 'Remixer', 'role' => 'remixer'], ['name' => 'Pro', 'role' => 'co_producer']]))->assertCreated();
+        $save($credits([['name' => 'Cleaner', 'role' => 'janitor']]))->assertUnprocessable()->assertJsonValidationErrors('metadata.tracks.0.contributors.0.role');
+        $saved = $save($credits([['name' => 'Gtr', 'role' => 'musician', 'instrument' => 'GUITAR']]))->assertCreated()->json('data.metadata.tracks.0.contributors.0');
+        $this->assertSame('guitar', $saved['instrument']);
+        $save($credits([['name' => 'Gtr', 'role' => 'musician', 'instrument' => 'Not an instrument']]))->assertUnprocessable()->assertJsonValidationErrors('metadata.tracks.0.contributors.0.instrument');
+    }
+
+    public function test_submission_rules_follow_the_onerpm_form(): void
+    {
+        $metadata = $this->metadata();
+        // Hidden fields, owners and track-level artists are all optional.
+        foreach (['copyright_owner', 'recording_owner'] as $field) {
+            unset($metadata[$field]);
+        }
+        unset($metadata['tracks'][0]['artists'], $metadata['tracks'][0]['origin'], $metadata['tracks'][0]['publishing'], $metadata['tracks'][0]['contains_samples'], $metadata['tracks'][0]['is_remix']);
+        $metadata['tracks'][0]['contributors'] = [['name' => 'Writer', 'role' => 'songwriter'], ['name' => 'Player', 'role' => 'musician']];
+        $id = $this->completeDraft($metadata)['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.tracks.0.contributors.1.instrument'])
+            ->assertJsonMissingValidationErrors(['metadata.tracks.0.origin', 'metadata.tracks.0.artists', 'metadata.copyright_owner', 'metadata.tracks.0.contributors.0.legal_name']);
+        $metadata['tracks'][0]['contributors'][1]['instrument'] = 'drums';
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+
+        $metadata['tracks'][0]['contributors'] = [['name' => 'Mixer', 'role' => 'mixing_engineer']];
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.tracks.0.contributors']);
+
+        $metadata['tracks'][0]['contributors'] = [['name' => 'Writer', 'role' => 'songwriter']];
+        unset($metadata['tracks'][0]['language']);
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.tracks.0.language']);
+        $metadata['tracks'][0]['instrumental'] = true;
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+    }
+
+    public function test_metadata_xlsx_follows_the_form_order_and_neutralises_formulas(): void
+    {
+        $metadata = $this->metadata();
+        unset($metadata['copyright_owner'], $metadata['recording_owner']);
+        $metadata['upc'] = '0123456789012';
+        $metadata['tracks'][0]['title'] = '+Track';
+        $metadata['tracks'][0]['isrc'] = 'IDABC2600001';
+        $metadata['tracks'][0]['contributors'][] = ['name' => 'Eng', 'role' => 'mixing_engineer'];
+        $metadata['tracks'][0]['contributors'][] = ['name' => 'Gitaris', 'role' => 'musician', 'instrument' => 'guitar'];
+        $id = $this->completeDraft($metadata)['id'];
+        $this->patchJson("/api/catalog/releases/$id", ['title' => '=HYPERLINK("http://x")'])->assertOk();
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+
+        $path = app(CatalogExportService::class)->build($id, 1, $this->admin->id);
+        $workbook = tempnam(sys_get_temp_dir(), 'xlsx-test-');
+        try {
+            $zip = new ZipArchive;
+            $zip->open($path);
+            file_put_contents($workbook, $zip->getFromName('metadata.xlsx'));
+            $zip->close();
+            $inner = new ZipArchive;
+            $inner->open($workbook);
+            $sheetXml = $inner->getFromName('xl/worksheets/sheet1.xml');
+            $inner->close();
+            $reader = new Reader;
+            $reader->open($workbook);
+            $rows = [];
+            foreach ($reader->getSheetIterator() as $sheet) {
+                foreach ($sheet->getRowIterator() as $row) {
+                    $rows[] = $row->toArray();
+                }
+            }
+            $reader->close();
+        } finally {
+            unlink($path);
+            unlink($workbook);
+        }
+        $this->assertCount(2, $rows);
+        $this->assertSame(CatalogMetadataSheet::COLUMNS, $rows[0]);
+        $row = array_combine(CatalogMetadataSheet::COLUMNS, $rows[1]);
+        // Cells are strings, so a leading = or + stays literal and is not read as a formula.
+        $this->assertSame('=HYPERLINK("http://x")', $row['Album Title']);
+        $this->assertSame('+Track', $row['Track Title']);
+        $this->assertStringContainsString('t="inlineStr"><is><t>=HYPERLINK(&quot;http://x&quot;)</t>', $sheetXml);
+        $this->assertStringNotContainsString('<f>', $sheetXml);
+        $this->assertStringContainsString('<t>+Track</t>', $sheetXml);
+        $this->assertSame('0123456789012', $row['UPC']);
+        $this->assertSame('IDABC2600001', $row['ISRC']);
+        $this->assertSame('My Artist', $row['Primary Artist']);
+        $this->assertSame('Pop', $row['Main Genre']);
+        $this->assertSame('Indonesian', $row['Language']);
+        $this->assertSame('My Artist', $row['© Owner']);
+        $this->assertSame('My Artist', $row['℗ Owner']);
+        $this->assertSame('Writer Name', $row['Songwriters']);
+        $this->assertSame('Eng (mixing engineer)', $row['Producers & Engineers']);
+        $this->assertSame('Gitaris (Guitar)', $row['Musicians']);
+        $this->assertSame('Human Created, No AI', $row['AI Classification']);
+        $this->assertSame('No', $row['Explicit']);
+        $this->assertSame('Worldwide', $row['Territory']);
+        $this->assertSame('Spotify', $row['Stores']);
+        $this->assertSame('1', $row['Track #']);
+        $this->assertSame('track.wav', $row['Audio File']);
+
+        // One row per track, release-level values repeated.
+        $snapshot = $this->getJson("/api/catalog/releases/$id/submissions/1")->json('data.snapshot');
+        $snapshot['metadata']['tracks'][] = ['id' => (string) Str::uuid(), 'title' => 'Second'] + $snapshot['metadata']['tracks'][0];
+        $table = (new CatalogMetadataSheet)->rows($snapshot);
+        $this->assertCount(2, $table);
+        $this->assertSame($table[0][0], $table[1][0]);
+        $this->assertSame('2', $table[1][array_search('Track #', CatalogMetadataSheet::COLUMNS, true)]);
+    }
+
+    public function test_metadata_xlsx_is_only_built_for_admin_exports(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->actingAs($this->artist, 'api')->get("/api/admin/catalog/releases/$id/submissions/1/export")->assertForbidden();
+    }
+
+    public function test_empty_additional_track_artists_are_accepted_but_release_artists_still_need_one(): void
+    {
+        $metadata = $this->metadata();
+        $metadata['tracks'][0]['artists'] = [];
+        $id = $this->completeDraft($metadata)['id'];
+        $this->patchJson("/api/catalog/releases/$id", ['metadata' => $metadata])->assertOk()->assertJsonPath('data.metadata.tracks.0.artists', []);
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $metadata['artists'] = [];
+        $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'No artists', 'metadata' => $metadata])->assertUnprocessable()->assertJsonValidationErrors(['metadata.artists']);
+    }
+
+    public function test_new_music_drafts_default_to_every_active_music_store_but_videos_do_not(): void
+    {
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/dsps/deezer', ['is_active' => false])->assertOk();
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->assertOk();
+        $expected = $this->getJson('/api/catalog/options')->json('data.music_stores');
+        $this->assertNotContains('deezer', $expected);
+        $this->assertContains('lissen', $expected);
+        $draft = $this->draft();
+        $this->assertSame($expected, $draft['metadata']['stores']);
+        $this->assertSame(['spotify'], $this->draft(['stores' => ['spotify']])['metadata']['stores']);
+        $this->assertArrayNotHasKey('stores', $this->draft([], 'music_video')['metadata']);
+    }
+
+    public function test_secondary_genres_are_their_own_master_and_the_onerpm_lists_are_seeded(): void
+    {
+        $this->assertSame(413, DB::table('catalog_secondary_genres')->count());
+        $this->assertDatabaseHas('catalog_genres', ['name' => 'Indo Pop']);
+        $this->assertDatabaseHas('catalog_genres', ['name' => 'Indie Dance']);
+        $this->assertDatabaseHas('catalog_instruments', ['name' => 'Ukulele']);
+        $this->assertGreaterThanOrEqual(357, DB::table('catalog_instruments')->count());
+        $this->assertDatabaseHas('catalog_languages', ['name' => 'Zulu']);
+        $this->assertGreaterThanOrEqual(47, DB::table('catalog_languages')->count());
+        $options = $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->assertOk()->json('data');
+        $this->assertCount(413, $options['secondary_genres']);
+        $this->getJson('/api/catalog/secondary_genres')->assertOk()->assertJsonCount(413, 'data');
+        $acid = DB::table('catalog_secondary_genres')->where('name', 'Acid house')->value('code');
+        $this->draft(['secondary_genre' => $acid]);
+        $this->draft(['secondary_genre' => 'acid house']);
+        $this->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'Bad', 'metadata' => ['secondary_genre' => 'Not a genre']])->assertUnprocessable()->assertJsonValidationErrors('metadata.secondary_genre');
+        $this->actingAs($this->admin, 'api')->patchJson("/api/admin/catalog/secondary_genres/$acid", ['is_active' => false])->assertOk();
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/secondary_genres')->assertJsonMissing(['code' => $acid]);
+    }
+
+    public function test_timezone_migration_keeps_onerpm_entries_active_and_deactivates_the_rest_once(): void
+    {
+        DB::table('catalog_timezones')->insert(['code' => 'Asia/Makassar', 'name' => 'Asia / Makassar', 'is_active' => true, 'sort_order' => 100, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('catalog_timezones')->where('code', 'Asia/Jakarta')->update(['name' => 'Jakarta', 'sort_order' => 100]);
+        $migration = require database_path('migrations/2026_12_12_025532_one_time_onerpm_timezones_for_catalog.php');
+        $migration->up();
+        $this->assertDatabaseHas('catalog_timezones', ['code' => 'Asia/Makassar', 'is_active' => false]);
+        $this->assertDatabaseHas('catalog_timezones', ['code' => 'Asia/Jakarta', 'name' => '(GMT +7:00) Bangkok, Hanoi, Jakarta', 'is_active' => true]);
+        $this->assertSame(37, DB::table('catalog_timezones')->where('is_active', true)->count());
+        $this->assertSame('Asia/Jakarta', CatalogTimezoneChoices::DEFAULT_CODE);
+        foreach (CatalogTimezoneChoices::MAP as $code) {
+            $this->assertContains($code, \DateTimeZone::listIdentifiers(\DateTimeZone::ALL));
+        }
+    }
+
+    public function test_timezone_representatives_match_their_labels_and_avoid_dst_wherever_possible(): void
+    {
+        $map = CatalogTimezoneChoices::MAP;
+        $this->assertCount(37, $map);
+        $this->assertCount(37, array_unique($map));
+        $from = strtotime('2026-12-12');
+        $to = strtotime('2028-12-12');
+        foreach ($map as $label => $code) {
+            $zone = new \DateTimeZone($code);
+            $transitions = count($zone->getTransitions($from, $to)) - 1;
+            if (in_array($code, CatalogTimezoneChoices::EXCEPTIONS, true)) {
+                continue;
+            }
+            $this->assertSame(0, $transitions, "$code has DST or offset transitions");
+            preg_match('/^\(GMT(?: ([+-])(\d+):(\d+))?\)/', $label, $match);
+            $expected = isset($match[1]) ? (int) ($match[1].'1') * ((int) $match[2] * 3600 + (int) $match[3] * 60) : 0;
+            $this->assertSame($expected, $zone->getOffset(new \DateTime('2027-01-15', $zone)), "$code offset does not match '$label'");
+        }
+        $this->assertSame(['America/Anchorage', 'America/Los_Angeles', 'America/St_Johns'], array_values(array_filter(CatalogTimezoneChoices::EXCEPTIONS, fn ($code) => count((new \DateTimeZone($code))->getTransitions($from, $to)) > 1)));
+    }
+
+    public function test_drafts_holding_a_retired_zone_save_unchanged_after_the_migration_and_fail_submit_until_repicked(): void
+    {
+        foreach (['Asia/Makassar', 'Asia/Jayapura'] as $zone) {
+            DB::table('catalog_timezones')->insert(['code' => $zone, 'name' => $zone, 'is_active' => true, 'sort_order' => 100, 'created_at' => now(), 'updated_at' => now()]);
+            $metadata = $this->metadata();
+            $metadata['timezone'] = $zone;
+            $id = $this->completeDraft($metadata)['id'];
+            $migration = require database_path('migrations/2026_12_12_025532_one_time_onerpm_timezones_for_catalog.php');
+            $migration->up();
+            $this->assertDatabaseHas('catalog_timezones', ['code' => $zone, 'is_active' => false]);
+            $this->patchJson("/api/catalog/releases/$id", ['title' => 'Still saves', 'metadata' => $metadata])->assertOk()->assertJsonPath('data.metadata.timezone', $zone);
+            $this->postJson("/api/catalog/releases/$id/submit")->assertUnprocessable()->assertJsonValidationErrors(['metadata.timezone']);
+            $this->patchJson("/api/catalog/releases/$id", ['metadata' => ['timezone' => 'Asia/Tokyo'] + $metadata])->assertOk();
+            $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        }
+    }
+
+    public function test_new_music_drafts_default_to_the_jakarta_timezone_unless_one_is_supplied(): void
+    {
+        $this->assertSame('Asia/Jakarta', $this->draft()['metadata']['timezone']);
+        $this->assertSame('Asia/Tokyo', $this->draft(['timezone' => 'Asia/Tokyo'])['metadata']['timezone']);
+        $this->assertArrayNotHasKey('timezone', $this->draft([], 'music_video')['metadata']);
+        $this->actingAs($this->admin, 'api')->patchJson('/api/admin/catalog/timezones/Asia/Jakarta', ['is_active' => false])->assertOk();
+        $this->assertArrayNotHasKey('timezone', $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'No default', 'metadata' => []])->assertCreated()->json('data.metadata'));
     }
 
     private function completeDraft(?array $metadata = null): array

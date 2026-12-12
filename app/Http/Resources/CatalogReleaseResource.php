@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\Catalog\CatalogLegacyValues;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -11,7 +12,7 @@ class CatalogReleaseResource extends JsonResource
     {
         return [
             'id' => $this->id, 'type' => $this->type, 'title' => $this->title,
-            'metadata' => $this->metadata, 'status' => $this->status->value,
+            'metadata' => $this->status->editable() ? CatalogLegacyValues::normalize($this->metadata ?? []) : $this->metadata, 'status' => $this->status->value,
             'editable' => $this->status->editable(), 'version' => $this->version,
             'has_change_request' => $this->has_change_request,
             'identifiers' => array_intersect_key($this->distribution ?? [], array_flip(['upc', 'isrcs', 'video_isrc'])),

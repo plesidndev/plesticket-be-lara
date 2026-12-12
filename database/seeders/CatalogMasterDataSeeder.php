@@ -3,11 +3,16 @@
 namespace Database\Seeders;
 
 use App\Models\CatalogGenre;
+use App\Models\CatalogInstrument;
 use App\Models\CatalogLanguage;
+use App\Models\CatalogSecondaryGenre;
+use Database\Seeders\Concerns\SeedsMasterEntries;
 use Illuminate\Database\Seeder;
 
 class CatalogMasterDataSeeder extends Seeder
 {
+    use SeedsMasterEntries;
+
     public function run(): void
     {
         $this->call(CatalogTerritorySeeder::class);
@@ -28,10 +33,17 @@ class CatalogMasterDataSeeder extends Seeder
             'ko' => 'Korean', 'hi' => 'Hindi', 'es' => 'Spanish', 'fr' => 'French',
             'de' => 'German', 'it' => 'Italian', 'pt' => 'Portuguese', 'th' => 'Thai',
         ];
-        foreach ([CatalogGenre::class => $genres, CatalogLanguage::class => $languages] as $model => $entries) {
-            foreach ($entries as $code => $name) {
-                $model::firstOrCreate(['code' => $code], ['name' => $name]);
-            }
-        }
+        // Starter entries keep their codes; the ONErpm lists are added around them.
+        $this->seedMasterEntries(CatalogGenre::class, $genres);
+        $this->seedMasterEntries(CatalogGenre::class, $this->onerpmList('album.main_genres'), 100);
+        $this->seedMasterEntries(CatalogSecondaryGenre::class, $this->onerpmList('album.secondary_genres'));
+        $this->seedMasterEntries(CatalogLanguage::class, $languages);
+        $this->seedMasterEntries(CatalogLanguage::class, $this->onerpmList('album.languages'), 100);
+        $this->seedMasterEntries(CatalogInstrument::class, [
+            'vocals' => 'Vocals', 'backing_vocals' => 'Backing Vocals', 'guitar' => 'Guitar', 'bass' => 'Bass',
+            'drums' => 'Drums', 'keyboards' => 'Keyboards', 'piano' => 'Piano', 'synthesizer' => 'Synthesizer',
+            'strings' => 'Strings', 'brass' => 'Brass', 'percussion' => 'Percussion', 'programming' => 'Programming',
+        ]);
+        $this->seedMasterEntries(CatalogInstrument::class, $this->onerpmList('track.musician_instruments'), 100);
     }
 }

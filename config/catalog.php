@@ -12,4 +12,6 @@ return [
     'max_audio_kb' => (int) env('CATALOG_MAX_AUDIO_KB', 512000),
     'max_video_kb' => (int) env('CATALOG_MAX_VIDEO_KB', 2097152),
     'max_artwork_kb' => 35840,
+    // ONErpm requires square cover art of at least this many pixels per side.
+    'min_artwork_px' => (int) env('CATALOG_MIN_ARTWORK_PX', 3000),
 ];

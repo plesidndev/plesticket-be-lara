@@ -33,10 +33,13 @@ class CatalogController extends Controller
             'dsps' => CatalogMasterDataResource::collection($masters->list('dsps')),
             'genres' => CatalogMasterDataResource::collection($masters->list('genres')),
             'labels' => CatalogMasterDataResource::collection($masters->list('labels')),
+            'instruments' => CatalogMasterDataResource::collection($masters->list('instruments')),
+            'secondary_genres' => CatalogMasterDataResource::collection($masters->list('secondary_genres')),
             'languages' => CatalogMasterDataResource::collection($masters->list('languages')),
             'territories' => CatalogMasterDataResource::collection($masters->list('territories')),
             'timezones' => CatalogMasterDataResource::collection($masters->list('timezones')),
-            'ai_usage' => ['none', 'assisted', 'generated'], 'explicit' => ['no', 'yes', 'clean'],
+            'ai_usage' => CatalogMetadataRules::AI_USAGE, 'explicit' => CatalogMetadataRules::EXPLICIT,
+            'pricing_tiers' => CatalogMetadataRules::PRICING_TIERS, 'store_groups' => CatalogMetadataRules::STORE_GROUPS,
             'origins' => ['original', 'cover', 'public_domain'],
             'publishing' => [
                 ['value' => 'none', 'label' => 'No publisher; writers do not administer publishing'],
@@ -45,13 +48,13 @@ class CatalogController extends Controller
             ],
             'artist_roles' => CatalogMetadataRules::ARTIST_ROLES,
             'contributor_roles' => CatalogMetadataRules::CONTRIBUTOR_ROLES,
-            'video_contributor_roles' => CatalogMetadataRules::VIDEO_CONTRIBUTOR_ROLES,
-            'performer_instruments' => ['vocals', 'backing_vocals', 'guitar', 'bass', 'drums', 'keyboards', 'piano', 'synthesizer', 'strings', 'brass', 'percussion', 'programming'],
+            'video_contributor_roles' => [...CatalogMetadataRules::CONTRIBUTOR_ROLES, 'director'],
+            'contributor_role_groups' => ['songwriter' => ['songwriter'], 'producer_engineer' => CatalogMetadataRules::PRODUCER_ENGINEER_ROLES, 'musician' => ['musician']],
             'release_type_rules' => config('catalog.release_types'),
             'uploads' => [
                 'audio' => ['extensions' => ['wav', 'flac'], 'max_kb' => config('catalog.max_audio_kb'), ...config('catalog.audio')],
                 'video' => ['extensions' => ['mp4', 'mov'], 'max_kb' => config('catalog.max_video_kb')],
-                'artwork' => ['extensions' => ['jpg', 'jpeg', 'png'], 'max_kb' => config('catalog.max_artwork_kb'), 'square' => true],
+                'artwork' => ['extensions' => ['jpg', 'jpeg', 'png'], 'max_kb' => config('catalog.max_artwork_kb'), 'square' => true, 'min_pixels' => (int) config('catalog.min_artwork_px')],
             ],
         ]);
     }

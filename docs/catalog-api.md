@@ -67,7 +67,7 @@ the new asset ID. Other successful mutations return 200.
       "contributors": [{"name": "Nama Penulis", "role": "songwriter", "legal_name": "Nama Lengkap Penulis"}],
       "language": "id",
       "explicit": "no",
-      "ai_usage": "none",
+      "ai_usage": "human_no_ai",
       "instrumental": false,
       "origin": "original",
       "publishing": "none",
@@ -84,18 +84,87 @@ Send the full current metadata when saving a wizard step. `type` is immutable.
 Array order is the track order. Generate and keep a UUID for each track; upload
 its audio using the same `track_id`. Removing a track retires its current audio.
 
-Submission requires all fields shown above except `label`. Each artist list needs
-a primary artist; each track needs a songwriter or composer. Artwork and audio
+Submission requires all fields shown above except the optional ones listed under
+"ONErpm form alignment" below. The release needs a primary artist and `label`; each
+track needs a songwriter. Artwork and audio
 for every track must be uploaded. Rights confirmation must be accepted.
-All selected assets must still exist in storage. Each track also requires `origin`,
-`publishing`, `contains_samples`, and `is_remix`. Conditional rights declarations
-and writer/performer credit details below are required only at submit; incomplete
-drafts remain saveable.
+All selected assets must still exist in storage. Conditional rights declarations and
+musician credit details are required only at submit; incomplete drafts remain saveable.
 
-If `label` is absent, null, empty or whitespace on submit, it is saved as the first
-primary release artist's name in both metadata and the snapshot. The submitted
-activity's admin audit `context.label_defaulted` records whether this happened.
-A later resubmit uses the stored label unless the creator clears or replaces it.
+`label` is required on submit. Snapshots created before this change were saved
+with the primary artist's name as a defaulted label (`context.label_defaulted`);
+those records are unchanged.
+
+## ONErpm form alignment (Phase 1, branch `feat/onrpm-flow`)
+
+The metadata JSON shape is unchanged (`artists`, `tracks[].contributors` with `name`/`role`/`instrument`);
+vocabularies and rules changed so the wizard matches the ONErpm upload form.
+
+**Vocabulary** (`/options` lists the current values)
+
+| Field | Values |
+|---|---|
+| `ai_usage` | `human_no_ai`, `human_ai_assisted`, `human_partially_ai`, `fully_ai` |
+| `explicit` | `no`, `yes` (`clean` is rejected on save and submit) |
+| Artist role | `primary`, `performer`, `featuring`, `remixer` |
+| Track credit role | `songwriter`, 14 producer/engineer roles (`arranger`, `assistant_producer`, `co_producer`, `cover_designer`, `designer`, `engineer`, `executive_producer`, `illustrator`, `mastering_engineer`, `mixing_engineer`, `photographer`, `producer`, `production_assistant`, `recording_engineer`), `musician`. `/options.contributor_role_groups` groups them as `songwriter`, `producer_engineer`, `musician`. A contributor `remixer` is still accepted but is not listed. |
+| `pricing_tier` | `LOW`, `MID`, `HIGH`, `CUSTOM` (case-insensitive on input, stored upper-case) |
+| `short_clips` | boolean (TikTok/ringtone short clips) |
+| `territories` | exactly one region code: `WORLD`, `US`, `CA`, `MX`, `LATAM`, `BR`, `EUROPE`, `ANZ`, `JP`, `PAN_ASIA`, `AFRICA` |
+
+**Credits.** A `musician` requires `instrument`, which must be an active `catalog_instruments` entry
+(resolved by code or name, case-insensitively, and stored as the code). Each track needs at least one
+`songwriter`. `legal_name` is optional for music (still required for `music_video` writer credits).
+`/options.instruments` replaces the removed `performer_instruments` suggestion list.
+
+**Submit requirements.** `label` is required (no longer defaulted to the primary artist, and no
+`label_defaulted` audit flag). `copyright_owner` and `recording_owner` are optional; exports fall back to
+`label`. `tracks[].artists` is optional (additional artists beyond the album-level `artists`); a primary
+artist is required only in `metadata.artists`. For music, `origin`, `publishing`, `contains_samples`,
+`is_remix`, `original_release_date`, `release_time`, `preorder*` and `legal_name` stay accepted but are
+optional. Track `title` is at most 200 characters. When a track has `instrumental: true`, `language` and
+`lyrics` are optional; otherwise `language` is required.
+
+**Legacy values.** On save these are mapped, never rewriting submission snapshots: `ai_usage`
+`none`/`assisted`/`generated` become `human_no_ai`/`human_ai_assisted`/`fully_ai`; artist role `featured`
+becomes `featuring`; contributor roles `composer`/`lyricist` become `songwriter` and `performer` becomes
+`musician` (instrument kept); a `pricing_tier` that differs from an allowed value only by case is upper-cased.
+Editable releases are returned with the same mapping applied. Submission snapshots are returned as stored.
+
+**Older drafts stay editable.** `PATCH` replaces the whole metadata, so on a draft save a value that is
+identical to the one already stored is accepted even if it is no longer valid (an inactive territory, `clean`,
+a title over 200 characters, free-text pricing, an unknown instrument). New or changed values must be valid.
+Submission is always strict, so such drafts must be corrected before they can be submitted.
+
+**Stores.** `catalog_dsps.group` (nullable: `essentials`, `neighbouring_rights`, `ringtone`) is returned on
+every DSP entry and is editable with `PATCH /api/admin/catalog/dsps/{code}`. `/options.store_groups` lists the
+values. ONErpm's 38 stores (32 Essentials, 2 Neighbouring Rights, 3 Ringtone Stores, plus Lissen, which has no group) are seeded music-only; existing destinations gain a group only if they have none.
+
+**Export.** The admin ZIP now also contains `metadata.xlsx`: one row per track, columns in ONErpm form order
+(album info, track, distribution preferences), release-level values repeated on each row. It is built from the
+immutable submission snapshot. Every value is a string cell, so UPC/ISRC keep leading zeros and values starting
+with `=`, `+`, `-` or `@` are shown as written and never evaluated. `metadata.json` and `metadata.csv` are
+unchanged (the CSV still prefixes such values with `'`). Timezone and territory use the labels frozen in the snapshot.
+
+**Seeding and deploy.** Run `php artisan migrate` (adds `catalog_instruments`, `catalog_secondary_genres`,
+`catalog_dsps.group`, plus two one-time data migrations: the 11 region codes replace the country territories, and
+the 37 ONErpm timezone entries replace the IANA list; superseded rows are deactivated, never deleted) and then
+`php artisan db:seed --class=CatalogMasterDataSeeder`. Seeders read the ONErpm form options from
+`database/data/onerpm-options.json`; replace that file to re-seed from a newer read. They are additive: they match
+by code or by name (ignoring case and punctuation), never rename, reorder or reactivate existing rows, and keep
+older starter entries (e.g. Dangdut) active. Seeded: 174 main genres, 413 secondary genres, 47 languages and
+357 instruments (plus the earlier 12).
+
+**Secondary genre.** `metadata.secondary_genre` now validates against its own master, `secondary_genres`
+(`GET /api/catalog/secondary_genres`, admin routes as for genres; `/options.secondary_genres`). A secondary genre
+already saved on a draft is tolerated unchanged.
+
+**Timezone.** ONErpm offers 37 GMT-offset entries, e.g. `(GMT +7:00) Bangkok, Hanoi, Jakarta`. Each is stored as one
+representative IANA code (that entry is `Asia/Jakarta`, the default) and named with ONErpm's label.
+
+**New music drafts** start with `metadata.stores` set to every active music store when the request supplies none;
+music videos are unchanged. Track `artists` may be `[]` (no additional artists); `metadata.artists` still needs a
+primary artist.
 
 ## Music video differences
 
@@ -103,7 +172,7 @@ Use `type: "music_video"`. Omit `release_type` and `tracks`. Supply
 `contributors`, `explicit`, `ai_usage`, `instrumental`, `origin`, `publishing`,
 `contains_samples`, and `is_remix` directly in metadata. The same conditional
 rights and contributor requirements apply.
-At least one songwriter or composer and a video file are required.
+At least one songwriter and a video file are required.
 Select destinations from `video_stores` in `/options`; music destinations are
 not accepted for video releases. Artwork is optional for video submissions.
 
@@ -113,47 +182,47 @@ Optional release fields: `various_artists` (boolean), `secondary_genre`,
 `contributors`, `upc` (12 or 13 digits), `version` (version subtitle),
 `original_release_date`, `release_time` (`HH:mm`), `timezone` (required when time
 is provided), `preorder`, `preorder_date` (required for preorder and before release),
-`no_preorder_preview`, and `pricing_tier` (free text for the admin).
+`no_preorder_preview`, `short_clips` (boolean), and `pricing_tier`.
 Original release date cannot be after the requested release date.
 
-Territories use `['WORLD']` alone or uppercase two-letter country codes.
+Territories use exactly one ONErpm region code (see below).
 Genres, languages, territories, and timezones use active master-data codes (see below).
-Pricing remains optional free text for the reviewer.
+Pricing is one of `LOW`, `MID`, `HIGH`, `CUSTOM`.
 
 Optional track fields: `version`, `lyrics`, `isrc`, `preview_start_seconds`.
 Video metadata also accepts `lyrics` and `isrc`.
 ISRC format is 12 uppercase characters without hyphens, e.g. `IDABC2600001`.
 Use strings for UPC/ISRC identifiers to preserve leading zeros.
-Explicit values: `no`, `yes`, `clean`. AI declaration: `none`, `assisted`, `generated`.
+Explicit values: `no`, `yes`. AI declaration: `human_no_ai`, `human_ai_assisted`,
+`human_partially_ai`, `fully_ai`.
 These are PlesConnect declarations for admin review, not a promise of identical
 partner terminology.
 
-Artist roles: `primary`, `featured`. Contributor roles: `songwriter`, `composer`,
-`lyricist`, `producer`, `performer`, `remixer`, `arranger`, `mixing_engineer`,
-`mastering_engineer`; video release contributors also support `director`.
+Artist roles: `primary`, `performer`, `featuring`, `remixer`. Contributor roles:
+`songwriter`, the 14 producer/engineer roles, and `musician`; video release
+contributors also support `director`.
 Music release-level credits retain their existing `director` support for compatibility.
 People may include `spotify_url` and `apple_music_url` (HTTPS), `legal_name`
 (nullable string, max 255), and `instrument` (nullable string, max 100).
-On submit, every songwriter, composer or lyricist contributor requires a full
-`legal_name`; every performer requires `instrument`, including optional release
-contributors. `name` remains the display/credit name. Instrument is free text;
-`performer_instruments` in `/options` supplies suggestions.
+On submit, every `musician` requires `instrument` (an active instrument master code),
+including optional release contributors; for `music_video`, songwriter credits also
+require a full `legal_name`. `name` remains the display/credit name.
 
 Track fields (direct metadata fields for video):
 
 | Field | Values / requirement at submit |
 |---|---|
-| `origin` | Required: `original`, `cover`, `public_domain` |
+| `origin` | `original`, `cover`, `public_domain` (optional for music, required for video) |
 | `original_artist`, `original_title` | Nullable strings, max 255; required for covers |
 | `cover_license_confirmed` | Boolean; must be true for covers |
-| `publishing` | Required: `none` (no publisher and no writer administration), `self` (self-published), `publisher` |
+| `publishing` | `none` (no publisher and no writer administration), `self` (self-published), `publisher` (optional for music, required for video) |
 | `publisher_name` | Nullable string, max 255; required for `publisher` |
-| `contains_samples` | Required boolean |
+| `contains_samples` | Boolean (optional for music, required for video) |
 | `samples_cleared` | Boolean; must be true when samples are present |
 | `samples_note` | Optional nullable string, max 2000 |
-| `is_remix` | Required boolean; true requires a `remixer` in the same contributor list |
+| `is_remix` | Boolean (optional for music, required for video); true requires a `remixer` among the artists or contributors |
 
-For covers, songwriter/composer credits must name the original writers. Reviewers
+For covers, songwriter credits must name the original writers. Reviewers
 must verify this and the licensing evidence; a declaration does not establish rights.
 `/options` provides `origins`, labeled `publishing` entries (`value`, `label`),
 `artist_roles`, `contributor_roles`, and `video_contributor_roles`.
@@ -171,7 +240,7 @@ file=<binary WAV or FLAC>
 ```
 
 Audio: WAV/FLAC, maximum 500 MiB by default. Video: MP4/MOV, maximum 2 GiB.
-Artwork: JPG/PNG, square (1:1), with no minimum pixel dimensions, maximum 35 MiB.
+Artwork: JPG/PNG, square (1:1), at least `catalog.min_artwork_px` pixels per side (default 3000, `CATALOG_MIN_ARTWORK_PX`; ONErpm's requirement), maximum 35 MiB. The minimum is returned as `/options.uploads.artwork.min_pixels`. A cover that is not square or is too small returns 422 under `errors.file`. The pixel size is stored with the cover (`technical.width`/`height`), and submit also checks the current cover (measuring the stored file for covers uploaded before sizes were stored) and returns `errors['assets.artwork']` when it is below the minimum.
 The API checks detected MIME, extension, size, and artwork dimensions. Artwork
 must be RGB JPEG (3 channels) or RGB/RGBA PNG (colour type 2/6). CMYK, greyscale,
 and palette images return a field-keyed 422 explaining the colour-space issue.
@@ -205,7 +274,7 @@ Readable results are saved even below current thresholds, with violations logged
 and printed. Unreadable/missing files are logged and left null. No files are deleted
 or rejected; reruns skip already inspected assets. Existing submitted releases are
 not revalidated, and snapshots are never rewritten. New submissions include
-`readiness_version: 1`; older snapshots retain their previous export README.
+`readiness_version: 2` (version 1 on earlier submissions); older snapshots retain their previous export README.
 
 Uploading another file of the same kind/track replaces the current draft asset
 but retains the original for historical submissions. Asset paths and storage
@@ -305,7 +374,7 @@ Removing/failing a store after a release is live returns the aggregate release
 status to `processing_distribution`. Dates do not automatically mark anything live.
 
 Exports always use the selected immutable submission version, verify file SHA-256
-hashes, and include metadata.csv, metadata.json, README.txt, and original assets.
+hashes, and include metadata.xlsx, metadata.csv, metadata.json, README.txt, and original assets.
 They require PHP's zip extension and temporary disk space for staged assets plus
 the archive. Temporary export files are deleted after the response is sent.
 
@@ -314,7 +383,7 @@ the archive. Temporary export files are deleted after the response is sent.
 Run `php artisan migrate`, `php artisan db:seed --class=CatalogMasterDataSeeder`,
 and `php artisan config:clear` using PHP compatible with
 the installed Laravel dependencies (this implementation was tested on PHP 8.5).
-The catalog migrations add ten `catalog_*` tables and do not change existing
+The catalog migrations add thirteen `catalog_*` tables and do not change existing
 users/events. The master-data seeder adds starter entries without overwriting
 admin edits or reactivating disabled entries.
 
@@ -383,18 +452,20 @@ New submission snapshots and ZIP exports include a `master_data` array of
 admin renames do not alter historical distribution packages. Existing snapshots
 created before master data was added retain their original free-text metadata.
 
-The starter list contains 22 genres and 16 languages. This is PlesConnect's initial
-vocabulary, not a complete copy of ONErpm's dropdowns; admins can extend it after
-confirming the required choices with the distribution team.
+The starter list contains 22 genres and 16 languages; the seeder also adds the ONErpm
+main genres and languages and the 12 starting instruments (`catalog_instruments`, same
+shape as genres, available at `/api/catalog/instruments` and `/api/admin/catalog/instruments`).
+Admins can extend them.
 
 
 ## Territory master data
 
-Table: `catalog_territories`. The seed includes 249 country/territory entries from
-ISO 3166-1 data plus the PlesConnect `WORLD` option (250 entries total).
-Country codes are uppercase, e.g. `ID`, `SG`, `US`. `WORLD` is a separate worldwide
-selection, not a country code. Dropdown entries include `code`, `name`,
-`is_active`, and `sort_order`; Worldwide is sorted first by default.
+Table: `catalog_territories`. Releases target one of the 11 ONErpm regions: `WORLD`
+(Worldwide), `US`, `CA` (Canada), `MX` (Mexico), `LATAM` (Latin America), `BR` (Brazil),
+`EUROPE`, `ANZ` (Australia/New Zealand), `JP` (Japan), `PAN_ASIA` (Pan-Asia), `AFRICA`.
+A one-time migration adds the regions and deactivates (does not delete) the former
+country entries, so old drafts and snapshots still resolve their labels. Dropdown
+entries include `code`, `name`, `is_active`, and `sort_order`; Worldwide is first.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -405,17 +476,14 @@ selection, not a country code. Dropdown entries include `code`, `name`,
 
 `GET /api/catalog/options` also includes the active `territories` list.
 
-Send `metadata.territories: ["WORLD"]` or individual codes such as `["ID", "SG"]`.
-Names, lowercase codes, unknown codes, duplicates, and combining WORLD with country
-codes are rejected. Active selections are checked both on metadata saves and at
-submission. Deactivating a country hides it from the dropdown and prevents explicit
-selection; it does not redefine WORLD as "all active countries". WORLD still means
-worldwide distribution intent. Deactivate WORLD separately if it should not be offered.
+Send exactly one region code, e.g. `metadata.territories: ["ANZ"]`. Names, lowercase
+codes, unknown or inactive codes, and more than one entry are rejected. Active
+selections are checked on metadata saves (an unchanged saved value is tolerated on a
+draft save) and strictly at submission.
 The distribution team must still review territorial rights and partner eligibility.
 
 Codes are immutable; entries are deactivated rather than deleted. Admin code
-creation checks the bundled ISO dataset (or WORLD), so adding a new official code
-requires updating the dataset first. Names and activation states can be customized
+creation only accepts the region codes above. Names and activation states can be customized
 without being overwritten on reseed. Customer snapshots and exports include frozen
 territory labels in `master_data`, as they do for genres and languages.
 
@@ -425,12 +493,11 @@ Apply `php artisan migrate`, then `php artisan db:seed --class=CatalogTerritoryS
 
 ## Timezone master data
 
-Table: `catalog_timezones`. The seeder uses PHP's current
-[`DateTimeZone::listIdentifiers(DateTimeZone::ALL)`](https://www.php.net/manual/en/datetimezone.listidentifiers.php)
-list: 419 identifiers on the current development runtime, including `UTC`.
-The count follows the installed PHP timezone database. Codes preserve their exact
-case, such as `Asia/Jakarta`, `Asia/Makassar`, and `Asia/Jayapura`. Labels are
-readable names such as `Asia / Jakarta`; UTC sorts first by default.
+Table: `catalog_timezones`. It holds ONErpm's 37 GMT-offset entries, each stored as a representative IANA code
+(`CatalogTimezoneChoices`) and named with ONErpm's label, e.g. code `Asia/Jakarta` named
+`(GMT +7:00) Bangkok, Hanoi, Jakarta`. A one-time migration deactivates every other IANA row (never deleting it), so
+older drafts that still reference one are tolerated when saved unchanged but are rejected at submission.
+Codes preserve their exact case. The first entry in sort order is `(GMT -12:00) Eniwetok, Kwajalein`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -457,14 +524,14 @@ Example fields within a complete metadata payload:
 Timezone is required when `release_time` is supplied; otherwise it may be omitted
 or null. Supply an exact active code, not a display label or a fixed offset such
 as `+07:00`. Unknown or inactive zones are rejected on metadata saves and submission.
-The seeded list excludes backward-compatibility aliases. Submission snapshots and
+Submission snapshots and
 exports freeze timezone labels in `master_data`. Release timing remains metadata
 for manual distribution; these fields do not automatically schedule publication.
 
 Apply `php artisan migrate`, then `php artisan db:seed --class=CatalogTimezoneSeeder`
-(or `CatalogMasterDataSeeder`). Reseeding adds missing identifiers while preserving
-admin labels, order, and activation settings. After updating PHP's timezone database,
-reseed to add new identifiers; existing entries are not automatically removed.
+(or `CatalogMasterDataSeeder`). Reseeding adds missing entries while preserving
+admin labels, order, and activation settings. The admin `code_options` list still offers every
+PHP-recognised identifier if an admin wants to add one.
 
 
 ## Destination DSP master data

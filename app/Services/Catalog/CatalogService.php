@@ -9,6 +9,7 @@ use App\Models\CatalogSubmission;
 use App\Repositories\Contracts\CatalogRepositoryInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -35,6 +36,13 @@ class CatalogService
     public function create(int $ownerId, array $data): CatalogRelease
     {
         $metadata = $this->metadata($data['metadata'] ?? [], $data['type']);
+        // A new music draft starts with every active music store selected; creators deselect what they do not want.
+        if ($data['type'] === 'music' && empty($metadata['stores']) && $stores = $this->masters->destinationCodes('music')) {
+            $metadata['stores'] = $stores;
+        }
+        if ($data['type'] === 'music' && empty($metadata['timezone']) && $this->masters->list('timezones')->contains('code', CatalogTimezoneChoices::DEFAULT_CODE)) {
+            $metadata['timezone'] = CatalogTimezoneChoices::DEFAULT_CODE;
+        }
 
         return DB::transaction(function () use ($ownerId, $data, $metadata) {
             $release = $this->catalog->create([
@@ -54,7 +62,7 @@ class CatalogService
             $this->editable($release);
             $changes = array_intersect_key($data, array_flip(['title', 'metadata']));
             if (array_key_exists('metadata', $changes)) {
-                $changes['metadata'] = $this->metadata($changes['metadata'], $release->type);
+                $changes['metadata'] = $this->metadata($changes['metadata'], $release->type, false, $release->metadata ?? []);
                 $trackIds = array_column($changes['metadata']['tracks'] ?? [], 'id');
                 foreach ($this->catalog->assets($release) as $asset) {
                     if ($asset->kind === 'audio' && ! in_array($asset->track_id, $trackIds, true)) {
@@ -101,6 +109,9 @@ class CatalogService
                 throw ValidationException::withMessages(['file' => $violations]);
             }
             $technical = $inspection->toArray();
+        }
+        if ($data['kind'] === 'artwork' && ($size = @getimagesize($file->getRealPath()))) {
+            $technical = ['width' => $size[0], 'height' => $size[1]];
         }
         $disk = (string) config('catalog.disk');
         $path = $file->store('releases/'.$id, ['disk' => $disk, 'visibility' => 'private']);
@@ -179,15 +190,17 @@ class CatalogService
                     $errors['assets.'.$asset->id] = 'The stored file is missing. Upload it again.';
                 }
             }
+            $minimum = (int) config('catalog.min_artwork_px');
+            foreach ($assets->where('kind', 'artwork') as $asset) {
+                if (! isset($errors['assets.'.$asset->id]) && ($side = $this->artworkShortSide($asset)) !== null && $side < $minimum) {
+                    $errors['assets.artwork'] = "The cover must be at least {$minimum} × {$minimum} pixels. Upload a larger image.";
+                }
+            }
             if ($errors) {
                 throw ValidationException::withMessages($errors);
             }
             if ($release->type === 'music') {
                 app(ReleaseTypeValidator::class)->validate($metadata, $assets);
-            }
-            $labelDefaulted = blank($metadata['label'] ?? null);
-            if ($labelDefaulted) {
-                $metadata['label'] = collect($metadata['artists'])->firstWhere('role', 'primary')['name'];
             }
             $from = $release->status->value;
             $this->catalog->update($release, [
@@ -198,14 +211,14 @@ class CatalogService
             ]);
             $this->catalog->submit($release, [
                 'id' => $release->id, 'type' => $release->type, 'title' => $release->title,
-                'readiness_version' => 1,
+                'readiness_version' => 2,
                 'metadata' => $metadata, 'assets' => $assets->map(fn ($asset) => $asset->only(['id', 'kind', 'track_id', 'original_name', 'mime_type', 'size', 'sha256', 'technical']))->all(),
                 'master_data' => $this->masters->snapshot($metadata),
             ]);
             foreach ($metadata['stores'] as $store) {
                 $this->catalog->delivery($release, $store, ['status' => 'pending']);
             }
-            $this->catalog->activity($release, $ownerId, 'submitted', ['from_status' => $from, 'to_status' => $release->status->value, 'context' => ['label_defaulted' => $labelDefaulted]]);
+            $this->catalog->activity($release, $ownerId, 'submitted', ['from_status' => $from, 'to_status' => $release->status->value]);
 
             return $this->catalog->details($release);
         });
@@ -355,31 +368,35 @@ class CatalogService
         }
     }
 
-    private function metadata(array $metadata, string $type, bool $complete = false): array
+    /**
+     * Validate release metadata. `$stored` is the draft's saved metadata when it is being edited:
+     * a value that is identical to the saved one is kept even if it no longer satisfies the current
+     * rules, so older drafts stay editable. New or changed values must be valid, and submission
+     * (`$complete`) is always strict.
+     */
+    private function metadata(array $metadata, string $type, bool $complete = false, ?array $stored = null): array
     {
-        $validated = Validator::make(['metadata' => $metadata], CatalogMetadataRules::rules($complete, $type))->validate()['metadata'] ?? [];
-        $validated = $this->masters->normalize($validated);
+        $metadata = CatalogLegacyValues::normalize($metadata);
+        $stored = $stored === null || $complete ? null : CatalogLegacyValues::normalize($stored);
+        $validated = $this->validatedMetadata($metadata, CatalogMetadataRules::rules($complete, $type), $stored);
+        $validated = $this->masters->normalize($validated, $stored);
         $errors = [];
-        if (in_array('WORLD', $validated['territories'] ?? [], true) && count($validated['territories']) !== 1) {
-            $errors['metadata.territories'] = 'Use WORLD alone or select individual countries.';
-        }
         if ($complete) {
             $artists = ['metadata.artists' => $validated['artists']];
             $contributors = $type === 'music_video' ? ['metadata.contributors' => $validated['contributors']] : [];
             foreach ($validated['tracks'] ?? [] as $index => $track) {
-                $artists['metadata.tracks.'.$index.'.artists'] = $track['artists'];
                 $contributors['metadata.tracks.'.$index.'.contributors'] = $track['contributors'];
             }
             // Optional music release credits must obey the same person-level requirements.
             if ($type === 'music' && isset($validated['contributors'])) {
-                $this->validatePeople($validated['contributors'], 'metadata.contributors', $errors);
+                $this->validatePeople($validated['contributors'], 'metadata.contributors', $errors, $type);
             }
             $items = $type === 'music_video' ? ['metadata' => $validated] : [];
             foreach ($validated['tracks'] ?? [] as $index => $track) {
                 $items['metadata.tracks.'.$index] = $track;
             }
             foreach ($items as $field => $item) {
-                if ($item['origin'] === 'cover') {
+                if (($item['origin'] ?? null) === 'cover') {
                     foreach (['original_artist', 'original_title'] as $key) {
                         if (blank($item[$key] ?? null)) {
                             $errors[$field.'.'.$key] = 'This field is required for a cover.';
@@ -389,13 +406,14 @@ class CatalogService
                         $errors[$field.'.cover_license_confirmed'] = 'Confirm the cover licence before submitting.';
                     }
                 }
-                if ($item['publishing'] === 'publisher' && blank($item['publisher_name'] ?? null)) {
+                if (($item['publishing'] ?? null) === 'publisher' && blank($item['publisher_name'] ?? null)) {
                     $errors[$field.'.publisher_name'] = 'Publisher name is required.';
                 }
-                if ($item['contains_samples'] && ! in_array($item['samples_cleared'] ?? null, [true, 1, '1'], true)) {
+                if (($item['contains_samples'] ?? false) && ! in_array($item['samples_cleared'] ?? null, [true, 1, '1'], true)) {
                     $errors[$field.'.samples_cleared'] = 'Sample clearance must be confirmed.';
                 }
-                if ($item['is_remix'] && ! in_array('remixer', array_column($item['contributors'], 'role'), true)) {
+                $remixers = array_merge(array_column($item['contributors'] ?? [], 'role'), array_column($item['artists'] ?? [], 'role'));
+                if (($item['is_remix'] ?? false) && ! in_array('remixer', $remixers, true)) {
                     $errors[$field.'.contributors'] = 'A remix requires at least one remixer.';
                 }
             }
@@ -405,9 +423,9 @@ class CatalogService
                 }
             }
             foreach ($contributors as $field => $people) {
-                $this->validatePeople($people, $field, $errors);
-                if (! array_intersect(['songwriter', 'composer'], array_column($people, 'role'))) {
-                    $errors[$field] = 'At least one songwriter or composer is required.';
+                $this->validatePeople($people, $field, $errors, $type);
+                if (! in_array('songwriter', array_column($people, 'role'), true)) {
+                    $errors[$field] = 'At least one songwriter is required.';
                 }
             }
         }
@@ -418,15 +436,81 @@ class CatalogService
         return $validated;
     }
 
-    private function validatePeople(array $people, string $field, array &$errors): void
+    private function validatePeople(array $people, string $field, array &$errors, string $type): void
     {
         foreach ($people as $index => $person) {
-            if (in_array($person['role'], ['songwriter', 'composer', 'lyricist'], true) && blank($person['legal_name'] ?? null)) {
+            if ($type === 'music_video' && in_array($person['role'], ['songwriter', 'composer', 'lyricist'], true) && blank($person['legal_name'] ?? null)) {
                 $errors[$field.'.'.$index.'.legal_name'] = 'Writer credits require a full legal name.';
             }
-            if ($person['role'] === 'performer' && blank($person['instrument'] ?? null)) {
-                $errors[$field.'.'.$index.'.instrument'] = 'Performer credits require an instrument.';
+            if ($person['role'] === 'musician' && blank($person['instrument'] ?? null)) {
+                $errors[$field.'.'.$index.'.instrument'] = 'Musician credits require an instrument.';
             }
         }
+    }
+
+    /** @return array<string, mixed> */
+    private function validatedMetadata(array $metadata, array $rules, ?array $stored): array
+    {
+        $validator = Validator::make(['metadata' => $metadata], $rules);
+        if (! $validator->fails()) {
+            return $validator->validated()['metadata'] ?? [];
+        }
+        $data = $validator->getData();
+        $current = ['metadata' => $stored];
+        $errors = array_filter($validator->errors()->toArray(), fn (array $messages, string $attribute) => $stored === null
+            || ! Arr::has($data, $attribute) || ! Arr::has($current, $attribute)
+            || $this->canonical(Arr::get($current, $attribute)) !== $this->canonical(Arr::get($data, $attribute)), ARRAY_FILTER_USE_BOTH);
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        // Every remaining failure is an unchanged legacy value: keep only the fields that have rules.
+        return $this->ruledFields($data, array_keys($validator->getRules()))['metadata'] ?? [];
+    }
+
+    /** Compare saved and submitted values regardless of key order (JSON columns do not keep it). */
+    private function canonical(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+        $value = array_map(fn (mixed $item) => $this->canonical($item), $value);
+        if (! array_is_list($value)) {
+            ksort($value);
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<int, string>  $ruleKeys
+     * @return array<string, mixed>
+     */
+    private function ruledFields(array $data, array $ruleKeys, string $prefix = ''): array
+    {
+        $result = [];
+        foreach ($data as $key => $value) {
+            $path = $prefix === '' ? (string) $key : $prefix.'.'.$key;
+            if (is_array($value) && array_filter($ruleKeys, fn (string $rule) => str_starts_with($rule, $path.'.'))) {
+                $result[$key] = $this->ruledFields($value, $ruleKeys, $path);
+            } elseif (in_array($path, $ruleKeys, true)) {
+                $result[$key] = $value;
+            }
+        }
+
+        return $result;
+    }
+
+    /** Shorter side of a stored cover: the saved size, or measured from the file for covers uploaded before sizes were stored. */
+    private function artworkShortSide(CatalogAsset $asset): ?int
+    {
+        $technical = $asset->technical;
+        if (isset($technical['width'], $technical['height'])) {
+            return min((int) $technical['width'], (int) $technical['height']);
+        }
+        $size = @getimagesizefromstring((string) Storage::disk($asset->disk)->get($asset->path));
+
+        return $size ? min($size[0], $size[1]) : null;
     }
 }

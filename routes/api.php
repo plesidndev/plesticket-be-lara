@@ -286,7 +286,7 @@ Route::middleware(['auth:organizer', 'organizer.active', 'role:MITRA_TICKET_BOX'
 // Catalog identity is independent of event organizer capabilities.
 Route::middleware(['auth:api', EnsureCatalogAccess::class])->prefix('catalog')->group(function () {
     Route::get('/options', [CatalogController::class, 'options']);
-    Route::get('/{masterType}', [CatalogMasterDataController::class, 'index'])->where('masterType', 'genres|labels|languages|territories|timezones|dsps');
+    Route::get('/{masterType}', [CatalogMasterDataController::class, 'index'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps');
     Route::get('/releases', [CatalogController::class, 'index']);
     Route::post('/releases', [CatalogController::class, 'store'])->middleware('throttle:catalog-create');
     Route::prefix('releases/{release}')->whereUuid('release')->group(function () {
@@ -318,8 +318,8 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
 });
 
 Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::class.':admin'])->prefix('admin/catalog')->group(function () {
-    Route::get('/{masterType}', [CatalogMasterDataController::class, 'adminIndex'])->where('masterType', 'genres|labels|languages|territories|timezones|dsps');
+    Route::get('/{masterType}', [CatalogMasterDataController::class, 'adminIndex'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps');
     Route::post('/dsps/{code}/logo', [CatalogMasterDataController::class, 'uploadDspLogo'])->where('code', '[a-z0-9_-]+')->middleware('permission:catalog_masters.manage');
-    Route::post('/{masterType}', [CatalogMasterDataController::class, 'store'])->where('masterType', 'genres|labels|languages|territories|timezones|dsps')->middleware('permission:catalog_masters.manage');
-    Route::patch('/{masterType}/{code}', [CatalogMasterDataController::class, 'update'])->where('masterType', 'genres|labels|languages|territories|timezones|dsps')->where('code', '.+')->middleware('permission:catalog_masters.manage');
+    Route::post('/{masterType}', [CatalogMasterDataController::class, 'store'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps')->middleware('permission:catalog_masters.manage');
+    Route::patch('/{masterType}/{code}', [CatalogMasterDataController::class, 'update'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps')->where('code', '.+')->middleware('permission:catalog_masters.manage');
 });

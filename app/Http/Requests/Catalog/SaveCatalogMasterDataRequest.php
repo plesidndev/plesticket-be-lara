@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Catalog;
 
+use App\Services\Catalog\CatalogMetadataRules;
 use App\Services\Catalog\CatalogTerritoryCodes;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -28,6 +29,7 @@ class SaveCatalogMasterDataRequest extends FormRequest
             'is_active' => ['sometimes', 'boolean'],
             'supported_types' => [$this->route('masterType') === 'dsps' ? ($updating ? 'sometimes' : 'required') : 'prohibited', 'array', 'min:1', 'max:2'],
             'supported_types.*' => ['required', 'string', 'distinct', Rule::in(['music', 'music_video'])],
+            'group' => [$this->route('masterType') === 'dsps' ? 'sometimes' : 'prohibited', 'nullable', Rule::in(CatalogMetadataRules::STORE_GROUPS)],
             'sort_order' => ['sometimes', 'integer', 'between:0,100000'],
         ];
     }

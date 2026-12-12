@@ -4,9 +4,11 @@ namespace App\Repositories;
 
 use App\Models\CatalogDsp;
 use App\Models\CatalogGenre;
+use App\Models\CatalogInstrument;
 use App\Models\CatalogLabel;
 use App\Models\CatalogLanguage;
 use App\Models\CatalogMasterEntry;
+use App\Models\CatalogSecondaryGenre;
 use App\Models\CatalogTerritory;
 use App\Models\CatalogTimezone;
 use App\Repositories\Contracts\CatalogMasterDataRepositoryInterface;
@@ -48,8 +50,10 @@ class CatalogMasterDataRepository implements CatalogMasterDataRepositoryInterfac
         return match ($type) {
             'dsps' => CatalogDsp::class,
             'genres' => CatalogGenre::class,
+            'instruments' => CatalogInstrument::class,
             'labels' => CatalogLabel::class,
             'languages' => CatalogLanguage::class,
+            'secondary_genres' => CatalogSecondaryGenre::class,
             'territories' => CatalogTerritory::class,
             'timezones' => CatalogTimezone::class,
             default => throw new \InvalidArgumentException('Unknown catalog master data type.'),

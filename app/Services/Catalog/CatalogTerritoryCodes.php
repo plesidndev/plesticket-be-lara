@@ -2,16 +2,17 @@
 
 namespace App\Services\Catalog;
 
+/** The ONErpm distribution regions; releases pick exactly one. */
 class CatalogTerritoryCodes
 {
+    public const REGIONS = [
+        'WORLD' => 'Worldwide', 'US' => 'United States', 'CA' => 'Canada', 'MX' => 'Mexico',
+        'LATAM' => 'Latin America', 'BR' => 'Brazil', 'EUROPE' => 'Europe',
+        'ANZ' => 'Australia/New Zealand', 'JP' => 'Japan', 'PAN_ASIA' => 'Pan-Asia', 'AFRICA' => 'Africa',
+    ];
+
     public static function entries(): array
     {
-        $data = json_decode(file_get_contents(database_path('data/iso3166-1.json')), true, 512, JSON_THROW_ON_ERROR);
-        $entries = ['WORLD' => 'Worldwide'];
-        foreach ($data['3166-1'] as $entry) {
-            $entries[$entry['alpha_2']] = $entry['name'];
-        }
-
-        return $entries;
+        return self::REGIONS;
     }
 }

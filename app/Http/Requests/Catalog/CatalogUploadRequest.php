@@ -12,10 +12,17 @@ class CatalogUploadRequest extends FormRequest
         return true;
     }
 
+    public function messages(): array
+    {
+        $minimum = (int) config('catalog.min_artwork_px');
+
+        return ['file.dimensions' => "The cover must be square and at least {$minimum} × {$minimum} pixels."];
+    }
+
     public function rules(): array
     {
         $fileRules = match ($this->input('kind')) {
-            'artwork' => [new RgbArtwork, 'image', 'mimes:jpg,jpeg,png', 'extensions:jpg,jpeg,png', 'max:'.config('catalog.max_artwork_kb'), 'dimensions:ratio=1'],
+            'artwork' => [new RgbArtwork, 'image', 'mimes:jpg,jpeg,png', 'extensions:jpg,jpeg,png', 'max:'.config('catalog.max_artwork_kb'), 'dimensions:ratio=1,min_width='.config('catalog.min_artwork_px').',min_height='.config('catalog.min_artwork_px')],
             'audio' => ['mimetypes:audio/wav,audio/x-wav,audio/vnd.wave,audio/wave,audio/flac,audio/x-flac', 'extensions:wav,flac', 'max:'.config('catalog.max_audio_kb')],
             'video' => ['mimetypes:video/mp4,video/quicktime', 'extensions:mp4,mov', 'max:'.config('catalog.max_video_kb')],
             default => [],
