@@ -25,7 +25,7 @@ Paths below are relative to `/api/catalog`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/options` | Types, statuses, genres, languages, destinations, upload constraints |
-| GET | `/releases` | Own catalog; filter by `type`, `status`, `search`, `has_change_request` (0/1), `page`, `limit` (1–100) |
+| GET | `/releases` | Own catalog; filter by `type`, `status` (one value or a comma-separated list such as `under_review,approved`), `search`, `artist`, `has_change_request` (0/1), `page`, `limit` (1–100). Archived releases are left out unless `status=archived` is requested |
 | POST | `/releases` | Create a draft; requires `type` and `title` |
 | GET | `/releases/{id}` | Draft metadata, current assets, submission versions, visible history, store statuses |
 | PATCH | `/releases/{id}` | Save title and/or metadata while editable |
@@ -293,7 +293,8 @@ approved -> processing_distribution -> scheduled -> live
 
 `waiting_for_review`/`under_review` can move to `changes_requested` or `rejected`.
 Approved, processing, and scheduled releases can also be returned for corrections
-or rejected. Live releases can be returned for corrections.
+or rejected. Live releases can be returned for corrections or archived.
+`archived` (not editable) can be restored to `live` by an admin; neither move needs a message, and the store delivery records are left as they were. A release that ONErpm rejects after it was sent (`processing_distribution` or `scheduled`) goes back to `changes_requested` with a required public message and optional `fields`, so the creator can fix and resubmit. `rejected` stays an admin-only terminal state for policy violations.
 `changes_requested -> waiting_for_review` happens when the owner resubmits.
 Rejected releases are terminal in this version of the API.
 
@@ -315,10 +316,11 @@ Paths below are relative to `/api/admin/catalog/releases`.
 
 | Method | Path | Body / purpose |
 |---|---|---|
-| GET | `/` | Queue with customer filters plus `assigned_admin_id` |
+| GET | `/` | Queue with customer filters plus `assigned_admin_id`. `sort=release_date` orders by the requested release date, nearest first, undated last, ties by id; the default is most recently updated. Unknown sort values return 422; customer lists accept but ignore `sort`. `artist` matches release-level `metadata.artists[].name` case-insensitively (substring; `%` and `_` are literal; PostgreSQL in production, SQLite in tests). Matching is case-insensitive for ASCII letters and best-effort for other scripts, which depends on the database collation. Releases whose `artists` value is not a list are simply not matched |
+| POST | `/{id}/claim` | `version`. Atomically assigns the calling admin and moves `waiting_for_review` to `under_review`, with an internal `assigned` and a `status_changed` entry. An open customer change request is kept (the release must still be returned or rejected before it can advance). 409 if the release is not waiting for review, the version is stale, or another admin holds the assignment |
 | GET | `/{id}` | Full detail, owner ID, assignment, internal distribution, audit, allowed transitions |
 | PATCH | `/{id}/assignment` | `assigned_admin_id`: active staff ID or null |
-| POST | `/{id}/status` | `status`, `version`, optional public `message`, `fields` |
+| POST | `/{id}/status` | `status`, `version`, optional public `message`, `fields`, and an optional internal `note` (max 5000) that is saved in the same transaction as the move, so a refused move leaves no note. Archiving, like any advance, is refused with 409 while a customer change request is open |
 | POST | `/{id}/notes` | `message`: internal-only note |
 | PUT | `/{id}/distribution` | Save manual partner submission details |
 | PUT | `/{id}/stores/{store}` | `version`, `status`, `url` (required for live) |

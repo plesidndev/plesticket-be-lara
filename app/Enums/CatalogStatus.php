@@ -13,6 +13,7 @@ enum CatalogStatus: string
     case Scheduled = 'scheduled';
     case Live = 'live';
     case Rejected = 'rejected';
+    case Archived = 'archived';
 
     public function editable(): bool
     {
@@ -27,7 +28,8 @@ enum CatalogStatus: string
             self::Approved => [self::ProcessingDistribution, self::ChangesRequested, self::Rejected],
             self::ProcessingDistribution => [self::Scheduled, self::Live, self::ChangesRequested, self::Rejected],
             self::Scheduled => [self::Live, self::ChangesRequested, self::Rejected],
-            self::Live => [self::ChangesRequested],
+            self::Live => [self::ChangesRequested, self::Archived],
+            self::Archived => [self::Live],
             default => [],
         };
     }

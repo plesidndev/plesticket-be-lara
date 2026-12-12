@@ -38,6 +38,13 @@ class AdminCatalogController extends Controller
         return $this->success('Catalog status updated.', new AdminCatalogReleaseResource($this->catalog->transition($release, auth('api')->id(), $request->validated())));
     }
 
+    public function claim(Request $request, string $release): JsonResponse
+    {
+        $data = $request->validate(['version' => ['required', 'integer', 'min:1']]);
+
+        return $this->success('Submission claimed for review.', new AdminCatalogReleaseResource($this->catalog->claim($release, auth('api')->id(), $data['version'])));
+    }
+
     public function assign(Request $request, string $release): JsonResponse
     {
         $data = $request->validate(['assigned_admin_id' => ['present', 'nullable', 'integer', 'min:1']]);

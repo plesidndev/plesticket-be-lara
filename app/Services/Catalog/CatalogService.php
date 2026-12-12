@@ -228,7 +228,7 @@ class CatalogService
     {
         return DB::transaction(function () use ($id, $ownerId, $message) {
             $release = $this->catalog->find($id, $ownerId, true);
-            if ($release->status->editable() || $release->status === CatalogStatus::Rejected) {
+            if ($release->status->editable() || in_array($release->status, [CatalogStatus::Rejected, CatalogStatus::Archived], true)) {
                 throw new ConflictHttpException('A change request requires an active submitted release.');
             }
             if ($release->has_change_request) {
@@ -268,6 +268,30 @@ class CatalogService
                 'from_status' => $from, 'to_status' => $next->value,
                 'message' => $data['message'] ?? null, 'fields' => $data['fields'] ?? null,
             ]);
+            // An internal note (e.g. the QC checklist) is stored in the same transaction as the move.
+            if (filled($data['note'] ?? null)) {
+                $this->catalog->activity($release, $adminId, 'internal_note', ['internal' => true, 'message' => $data['note']]);
+            }
+
+            return $this->catalog->details($release);
+        });
+    }
+
+    /** Take a submission from the queue: assign the admin and start review in one step. */
+    public function claim(string $id, int $adminId, int $version): CatalogRelease
+    {
+        return DB::transaction(function () use ($id, $adminId, $version) {
+            $release = $this->catalog->find($id, null, true);
+            $this->version($release, $version);
+            if ($release->status !== CatalogStatus::WaitingForReview) {
+                throw new ConflictHttpException('Only a submission waiting for review can be claimed.');
+            }
+            if ($release->assigned_admin_id !== null && $release->assigned_admin_id !== $adminId) {
+                throw new ConflictHttpException('Another admin already holds this submission.');
+            }
+            $this->catalog->update($release, ['assigned_admin_id' => $adminId, 'status' => CatalogStatus::UnderReview]);
+            $this->catalog->activity($release, $adminId, 'assigned', ['internal' => true, 'context' => ['assigned_admin_id' => $adminId, 'claimed' => true]]);
+            $this->catalog->activity($release, $adminId, 'status_changed', ['from_status' => CatalogStatus::WaitingForReview->value, 'to_status' => CatalogStatus::UnderReview->value]);
 
             return $this->catalog->details($release);
         });

@@ -17,7 +17,7 @@ class CatalogRelease extends Model
 
     protected function casts(): array
     {
-        return ['metadata' => 'array', 'distribution' => 'array', 'status' => CatalogStatus::class, 'submitted_at' => 'datetime', 'version' => 'integer', 'has_change_request' => 'boolean'];
+        return ['metadata' => 'array', 'distribution' => 'array', 'status' => CatalogStatus::class, 'submitted_at' => 'datetime', 'version' => 'integer', 'has_change_request' => 'boolean', 'assigned_admin_id' => 'integer'];
     }
 
     public function assets(): HasMany

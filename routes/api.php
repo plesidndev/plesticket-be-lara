@@ -307,6 +307,7 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
     Route::prefix('{release}')->whereUuid('release')->group(function () {
         Route::get('/', [AdminCatalogController::class, 'show']);
         Route::post('/status', [AdminCatalogController::class, 'transition'])->middleware('permission:catalog.manage');
+        Route::post('/claim', [AdminCatalogController::class, 'claim'])->middleware('permission:catalog.manage');
         Route::patch('/assignment', [AdminCatalogController::class, 'assign'])->middleware('permission:catalog.manage');
         Route::post('/notes', [AdminCatalogController::class, 'note'])->middleware('permission:catalog.manage');
         Route::put('/distribution', [AdminCatalogController::class, 'distribution'])->middleware('permission:catalog.manage');

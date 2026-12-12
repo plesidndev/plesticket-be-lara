@@ -19,6 +19,7 @@ class CatalogTransitionRequest extends FormRequest
             'status' => ['required', Rule::enum(CatalogStatus::class)],
             'version' => ['required', 'integer', 'min:1'],
             'message' => ['required_if:status,changes_requested,rejected', 'nullable', 'string', 'max:5000'],
+            'note' => ['sometimes', 'nullable', 'string', 'max:5000'],
             'fields' => ['sometimes', 'array', 'max:100'],
             'fields.*' => ['array:field,message'],
             'fields.*.field' => ['required', 'string', 'max:255'],

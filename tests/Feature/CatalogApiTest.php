@@ -1251,6 +1251,261 @@ class CatalogApiTest extends TestCase
         $this->assertArrayNotHasKey('timezone', $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => 'No default', 'metadata' => []])->assertCreated()->json('data.metadata'));
     }
 
+    private function liveRelease(?array $metadata = null): string
+    {
+        $id = $this->completeDraft($metadata)['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->approve($id);
+        $this->putJson("/api/admin/catalog/releases/$id/distribution", $this->distributionData())->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'processing_distribution', 'version' => 1])->assertOk();
+        $this->putJson("/api/admin/catalog/releases/$id/stores/spotify", ['version' => 1, 'status' => 'live', 'url' => 'https://open.spotify.com/album/example'])->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1])->assertOk();
+
+        return $id;
+    }
+
+    public function test_a_live_release_can_be_archived_and_restored_by_an_admin_without_touching_its_stores(): void
+    {
+        $id = $this->liveRelease();
+        $this->assertContains('archived', $this->actingAs($this->artist, 'api')->getJson('/api/catalog/options')->json('data.statuses'));
+        $this->actingAs($this->admin, 'api')->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.allowed_transitions', ['changes_requested', 'archived']);
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'archived', 'version' => 1])->assertOk()
+            ->assertJsonPath('data.status', 'archived')->assertJsonPath('data.editable', false)->assertJsonPath('data.allowed_transitions', ['live'])
+            ->assertJsonPath('data.stores.0.status', 'live');
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$id", ['title' => 'Edited'])->assertConflict();
+        $this->postJson("/api/catalog/releases/$id/change-requests", ['message' => 'Please change'])->assertConflict();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'approved', 'version' => 1])->assertConflict();
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1])->assertOk()->assertJsonPath('data.status', 'live');
+        $this->assertDatabaseHas('catalog_activities', ['release_id' => $id, 'action' => 'status_changed', 'from_status' => 'live', 'to_status' => 'archived']);
+        $this->assertDatabaseHas('catalog_activities', ['release_id' => $id, 'action' => 'status_changed', 'from_status' => 'archived', 'to_status' => 'live']);
+    }
+
+    public function test_only_live_releases_can_be_archived_and_creators_cannot_archive(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'archived', 'version' => 1])->assertConflict();
+        $this->actingAs($this->artist, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'archived', 'version' => 1])->assertForbidden();
+    }
+
+    public function test_a_release_rejected_by_onerpm_returns_to_changes_requested_with_a_public_message_and_fields(): void
+    {
+        foreach (['processing_distribution', 'scheduled'] as $from) {
+            $id = $this->completeDraft()['id'];
+            $this->actingAs($this->artist, 'api')->postJson("/api/catalog/releases/$id/submit")->assertOk();
+            $this->approve($id);
+            $this->putJson("/api/admin/catalog/releases/$id/distribution", $this->distributionData())->assertOk();
+            $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'processing_distribution', 'version' => 1])->assertOk();
+            if ($from === 'scheduled') {
+                $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'scheduled', 'version' => 1])->assertOk();
+            }
+            $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'changes_requested', 'version' => 1])->assertUnprocessable()->assertJsonValidationErrors('message');
+            $this->postJson("/api/admin/catalog/releases/$id/status", [
+                'status' => 'changes_requested', 'version' => 1, 'message' => 'ONErpm rejected the cover.',
+                'fields' => [['field' => 'assets.artwork', 'message' => 'Upload a cover without a logo.']],
+            ])->assertOk()->assertJsonPath('data.status', 'changes_requested')->assertJsonPath('data.editable', true);
+            $history = $this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases/$id")->json('data.history');
+            $last = collect($history)->last();
+            $this->assertSame([$from, 'changes_requested', 'ONErpm rejected the cover.'], [$last['from_status'], $last['to_status'], $last['message']]);
+            $this->assertSame('assets.artwork', $last['fields'][0]['field']);
+            $this->actingAs($this->admin, 'api');
+        }
+        // `rejected` stays an admin-only terminal state.
+        $id = $this->completeDraft()['id'];
+        $this->actingAs($this->artist, 'api')->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'rejected', 'version' => 1, 'message' => 'Policy violation.'])->assertOk()
+            ->assertJsonPath('data.allowed_transitions', []);
+    }
+
+    public function test_claiming_a_waiting_submission_assigns_the_admin_and_starts_review_atomically(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->actingAs($this->artist, 'api')->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertForbidden();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/claim", [])->assertUnprocessable();
+        $this->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 2])->assertConflict();
+        $this->assertDatabaseHas('catalog_releases', ['id' => $id, 'status' => 'waiting_for_review', 'assigned_admin_id' => null]);
+        $this->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertOk()
+            ->assertJsonPath('data.status', 'under_review')->assertJsonPath('data.assigned_admin_id', $this->admin->id);
+        $audit = collect($this->getJson("/api/admin/catalog/releases/$id")->json('data.audit'));
+        $this->assertTrue($audit->contains(fn ($entry) => $entry['action'] === 'assigned' && $entry['internal'] === true && $entry['actor_id'] === $this->admin->id));
+        $this->assertTrue($audit->contains(fn ($entry) => $entry['action'] === 'status_changed' && $entry['from_status'] === 'waiting_for_review' && $entry['to_status'] === 'under_review'));
+        // A second claim is refused because the submission is no longer waiting.
+        $this->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertConflict();
+    }
+
+    public function test_a_submission_held_by_another_admin_cannot_be_claimed(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $other = User::factory()->create(['role' => 'SUPER_ADMIN', 'is_active' => true]);
+        $this->actingAs($this->admin, 'api')->patchJson("/api/admin/catalog/releases/$id/assignment", ['assigned_admin_id' => $other->id])->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertConflict();
+        $this->assertDatabaseHas('catalog_releases', ['id' => $id, 'status' => 'waiting_for_review', 'assigned_admin_id' => $other->id]);
+        $this->actingAs($other, 'api')->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertOk()->assertJsonPath('data.status', 'under_review');
+    }
+
+    public function test_the_admin_queue_can_sort_by_nearest_release_date_with_undated_releases_last(): void
+    {
+        foreach (['2027-03-01', '2027-01-15', null, '2027-02-10'] as $index => $date) {
+            $metadata = ['artists' => [['name' => 'Nara', 'role' => 'primary']]] + ($date === null ? [] : ['release_date' => $date]);
+            $id = $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => "Release $index", 'metadata' => $metadata])->assertCreated()->json('data.id');
+            CatalogRelease::whereKey($id)->update(['updated_at' => now()->subDays(10 - $index)]);
+        }
+        $titles = fn (string $query) => array_column($this->actingAs($this->admin, 'api')->getJson("/api/admin/catalog/releases?$query")->assertOk()->json('data'), 'title');
+        $this->assertSame(['Release 1', 'Release 3', 'Release 0', 'Release 2'], $titles('sort=release_date'));
+        $this->assertSame(['Release 3', 'Release 2', 'Release 1', 'Release 0'], $titles(''));
+        // Customers ignore the admin-queue sort; unknown values are still rejected.
+        $this->actingAs($this->artist, 'api')->getJson('/api/catalog/releases?sort=release_date')->assertOk();
+        $this->getJson('/api/catalog/releases?sort=title')->assertUnprocessable();
+        $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?sort=title')->assertUnprocessable();
+    }
+
+    public function test_lists_filter_by_artist_name_case_insensitively_and_customers_do_not_see_the_archive_by_default(): void
+    {
+        $ids = [];
+        foreach (['Nara Pratama' => 'First', 'Budi 100%' => 'Second', 'nara & Co' => 'Third'] as $artist => $title) {
+            $metadata = $this->metadata();
+            $metadata['artists'] = [['name' => 'Someone', 'role' => 'primary'], ['name' => $artist, 'role' => 'performer']];
+            $ids[$title] = $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => $title, 'metadata' => $metadata])->assertCreated()->json('data.id');
+        }
+        $titles = fn (string $url) => collect($this->getJson($url)->assertOk()->json('data'))->pluck('title')->sort()->values()->all();
+        $this->assertSame(['First', 'Third'], $titles('/api/catalog/releases?artist=NARA'));
+        $this->assertSame(['Second'], $titles('/api/catalog/releases?artist='.urlencode('100%')));
+        // Wildcards are literals: '%' only matches a name that really contains it, and '_' matches nothing.
+        $this->assertSame(['Second'], $titles('/api/catalog/releases?artist='.urlencode('%')));
+        $this->assertSame([], $titles('/api/catalog/releases?artist=_'));
+        $this->assertSame(['First', 'Second', 'Third'], $titles('/api/catalog/releases?artist=someone'));
+        $this->assertSame(['First', 'Third'], collect($this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?artist=nara')->assertOk()->json('data'))->pluck('title')->sort()->values()->all());
+
+        $this->actingAs($this->artist, 'api');
+        CatalogRelease::whereKey($ids['Second'])->update(['status' => 'archived']);
+        $this->assertSame(['First', 'Third'], $titles('/api/catalog/releases'));
+        $this->assertSame(['Second'], $titles('/api/catalog/releases?status=archived'));
+        $this->assertSame(['First', 'Third'], $titles('/api/catalog/releases?status=draft'));
+        $this->assertCount(3, $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases')->json('data'));
+    }
+
+    public function test_claiming_keeps_an_open_change_request_which_must_still_be_resolved_before_approving(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->postJson("/api/catalog/releases/$id/change-requests", ['message' => 'Please fix the title.'])->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/claim", ['version' => 1])->assertOk()
+            ->assertJsonPath('data.status', 'under_review')->assertJsonPath('data.has_change_request', true);
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'approved', 'version' => 1])->assertConflict();
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'changes_requested', 'version' => 1, 'message' => 'Fix it.'])->assertOk()->assertJsonPath('data.has_change_request', false);
+    }
+
+    public function test_archiving_is_refused_while_a_change_request_is_open(): void
+    {
+        $id = $this->liveRelease();
+        $this->actingAs($this->artist, 'api')->postJson("/api/catalog/releases/$id/change-requests", ['message' => 'Wrong cover.'])->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'archived', 'version' => 1])->assertConflict();
+        $this->assertDatabaseHas('catalog_releases', ['id' => $id, 'status' => 'live']);
+    }
+
+    public function test_an_internal_note_is_saved_with_the_transition_or_not_at_all(): void
+    {
+        $id = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$id/submit")->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'under_review', 'version' => 1])->assertOk();
+        // A refused move leaves no orphan note.
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1, 'note' => 'QC: all ok'])->assertConflict();
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'approved', 'version' => 9, 'note' => 'QC: all ok'])->assertConflict();
+        $this->assertDatabaseMissing('catalog_activities', ['release_id' => $id, 'action' => 'internal_note']);
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'approved', 'version' => 1, 'note' => str_repeat('a', 5001)])->assertUnprocessable()->assertJsonValidationErrors('note');
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'approved', 'version' => 1, 'note' => "QC checklist\n- cover ok"])->assertOk()->assertJsonPath('data.status', 'approved');
+        $this->assertDatabaseHas('catalog_activities', ['release_id' => $id, 'action' => 'internal_note', 'internal' => true, 'message' => "QC checklist\n- cover ok"]);
+        $customerHistory = $this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases/$id")->json('data.history');
+        $this->assertNotContains('internal_note', array_column($customerHistory, 'action'));
+    }
+
+    public function test_status_filters_accept_one_value_or_a_comma_separated_group(): void
+    {
+        $draft = $this->draft()['id'];
+        $waiting = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$waiting/submit")->assertOk();
+        $review = $this->completeDraft()['id'];
+        $this->postJson("/api/catalog/releases/$review/submit")->assertOk();
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$review/claim", ['version' => 1])->assertOk();
+        $approved = $this->completeDraft()['id'];
+        $this->actingAs($this->artist, 'api')->postJson("/api/catalog/releases/$approved/submit")->assertOk();
+        $this->approve($approved);
+        $ids = fn (string $query) => collect($this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases?$query")->assertOk()->json('data'))->pluck('id')->sort()->values()->all();
+        $this->assertSame(collect([$review, $approved])->sort()->values()->all(), $ids('status=under_review,approved'));
+        $this->assertSame([$waiting], $ids('status=waiting_for_review'));
+        $this->assertSame(collect([$draft, $waiting, $review, $approved])->sort()->values()->all(), $ids(''));
+        $this->getJson('/api/catalog/releases?status=under_review,bogus')->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->getJson('/api/catalog/releases?status=')->assertOk();
+        CatalogRelease::whereKey($approved)->update(['status' => 'archived']);
+        $this->assertSame([$approved], $ids('status=archived'));
+        $this->assertSame([$approved], $ids('status=archived,'.'live'));
+        $this->assertSame(collect([$draft, $waiting, $review])->sort()->values()->all(), $ids(''));
+        $this->assertCount(2, $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?status=under_review,waiting_for_review')->json('data'));
+    }
+
+    public function test_equal_release_dates_are_ordered_by_id_and_summaries_do_not_count_archived_releases(): void
+    {
+        foreach (['A', 'B', 'C'] as $title) {
+            $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => $title, 'metadata' => ['release_date' => '2027-05-01']])->assertCreated();
+        }
+        $ids = array_column($this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?sort=release_date')->json('data'), 'id');
+        $sorted = $ids;
+        sort($sorted);
+        $this->assertSame($sorted, $ids);
+
+        $live = $this->liveRelease();
+        $this->actingAs($this->artist, 'api')->getJson('/api/me/summary')->assertJsonPath('data.releases_live', 1);
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/catalog/releases/$live/status", ['status' => 'archived', 'version' => 1])->assertOk();
+        $summary = $this->actingAs($this->artist, 'api')->getJson('/api/me/summary')->json('data');
+        $this->assertSame(0, $summary['releases_live']);
+        $this->assertSame(0, $summary['releases_in_review']);
+    }
+
+    public function test_artist_filter_is_scoped_to_the_owner_and_to_release_level_artist_names_only(): void
+    {
+        $other = User::factory()->create(['is_plesconnect_user' => true, 'is_active' => true, 'role' => 'REGISTERED_USER']);
+        $make = fn (User $owner, string $title, array $extra = []) => $this->actingAs($owner, 'api')->postJson('/api/catalog/releases', [
+            'type' => 'music', 'title' => $title, 'metadata' => ['artists' => [['name' => 'Nara', 'role' => 'primary']]] + $extra,
+        ])->assertCreated()->json('data.id');
+        $mine = $make($this->artist, 'Mine');
+        $theirs = $make($other, 'Theirs');
+        $titles = fn (User $viewer, string $query) => collect($this->actingAs($viewer, 'api')->getJson("/api/catalog/releases?$query")->assertOk()->json('data'))->pluck('title')->all();
+        $this->assertSame(['Mine'], $titles($this->artist, 'artist=nara'));
+        $this->assertSame(['Theirs'], $titles($other, 'artist=nara'));
+        $this->assertEqualsCanonicalizing(['Mine', 'Theirs'], array_column($this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?artist=nara')->json('data'), 'title'));
+
+        // Words that only appear in the label, a track title or a track artist are not artist matches.
+        $this->actingAs($this->artist, 'api')->patchJson("/api/catalog/releases/$mine", ['metadata' => [
+            'artists' => [['name' => 'Nara', 'role' => 'primary']], 'label' => 'Moonlight Records',
+            'tracks' => [['id' => (string) Str::uuid(), 'title' => 'Sunrise Song', 'artists' => [['name' => 'Hidden Guest', 'role' => 'performer']], 'contributors' => [['name' => 'Secret Writer', 'role' => 'songwriter']]]],
+        ]])->assertOk();
+        foreach (['moonlight', 'sunrise', 'hidden guest', 'secret writer', 'primary'] as $term) {
+            $this->assertSame([], $titles($this->artist, 'artist='.urlencode($term)), $term);
+        }
+        $this->assertSame(['Mine'], $titles($this->artist, 'artist=Nar'));
+    }
+
+    public function test_customer_sort_is_ignored_and_a_malformed_artists_value_does_not_break_the_filtered_list(): void
+    {
+        foreach (['2027-03-01' => 'Late', '2027-01-01' => 'Early'] as $date => $title) {
+            $id = $this->actingAs($this->artist, 'api')->postJson('/api/catalog/releases', ['type' => 'music', 'title' => $title, 'metadata' => ['release_date' => $date, 'artists' => [['name' => 'Nara', 'role' => 'primary']]]])->assertCreated()->json('data.id');
+            CatalogRelease::whereKey($id)->update(['updated_at' => now()->subDays($title === 'Late' ? 1 : 2)]);
+        }
+        $order = fn (string $query) => array_column($this->actingAs($this->artist, 'api')->getJson("/api/catalog/releases$query")->assertOk()->json('data'), 'title');
+        $this->assertSame(['Late', 'Early'], $order(''));
+        $this->assertSame($order(''), $order('?sort=release_date'));
+
+        foreach (['Scalar' => 'Nara', 'Object' => ['name' => 'Nara'], 'Null' => null, 'Numbers' => [1, 2], 'Mixed' => ['Nara', ['name' => 'Nara']]] as $title => $artists) {
+            $release = CatalogRelease::create(['user_id' => $this->artist->id, 'type' => 'music', 'title' => $title, 'status' => 'draft', 'metadata' => ['artists' => $artists]]);
+            $this->assertNotNull($release->id);
+        }
+        $this->assertEqualsCanonicalizing(['Early', 'Late', 'Mixed'], $order('?artist=nara'));
+        $this->assertCount(7, $order(''));
+        $this->assertSame([], $this->actingAs($this->admin, 'api')->getJson('/api/admin/catalog/releases?artist=zzz')->json('data'));
+    }
+
     private function completeDraft(?array $metadata = null): array
     {
         $metadata ??= $this->metadata();
