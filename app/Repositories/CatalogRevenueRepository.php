@@ -187,6 +187,16 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
             ->whereNotIn('id', CatalogLedgerEntry::whereNotNull('reverses_id')->select('reverses_id'))->orderBy('id')->get();
     }
 
+    public function affectedOwners(CatalogReportImport $import, ?CatalogReportImport $previous): array
+    {
+        $owners = CatalogRevenueLine::where('import_id', $import->id)->whereIn('match_method', ['isrc', 'upc_title', 'manual'])->distinct()->pluck('owner_id');
+        if ($previous) {
+            $owners = $owners->merge(CatalogLedgerEntry::where('import_id', $previous->id)->distinct()->pluck('owner_id'));
+        }
+
+        return $owners->map(fn ($owner) => (int) $owner)->unique()->sort()->values()->all();
+    }
+
     public function insertLedgerEntries(array $rows): void
     {
         foreach (array_chunk($rows, 200) as $chunk) {
@@ -222,7 +232,10 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
     public function eachLedgerAmount(int $ownerId, ?int $afterId, callable $each): void
     {
         CatalogLedgerEntry::where('owner_id', $ownerId)->when($afterId !== null, fn ($query) => $query->where('id', '>', $afterId))
-            ->select(['id', 'amount'])->chunkById(1000, fn ($entries) => $entries->each($each));
+            // One statement, so a post committing while the sum is being read cannot be half counted.
+            ->select(['id', 'amount'])->orderBy('id')->cursor()->each(function ($entry) use ($each): void {
+                $each($entry);
+            });
     }
 
     public function eachPostedLine(int $ownerId, array $filters, callable $each): void

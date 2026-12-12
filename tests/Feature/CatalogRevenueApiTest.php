@@ -9,7 +9,9 @@ use App\Models\CatalogReportImport;
 use App\Models\CatalogRevenueLine;
 use App\Models\User;
 use App\Repositories\CatalogRevenueRepository;
+use App\Repositories\CatalogWithdrawalRepository;
 use App\Repositories\Contracts\CatalogRevenueRepositoryInterface;
+use App\Repositories\Contracts\CatalogWithdrawalRepositoryInterface;
 use App\Services\Catalog\Revenue\Decimal;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -732,6 +734,33 @@ class CatalogRevenueApiTest extends TestCase
         $this->assertSame(['Nara'], array_column($limited['by_artist'], 'artist'));
         $this->assertSame(['artist_net' => '5.0000000000', 'quantity' => 5, 'count' => 1], $limited['others']['by_artist']);
         $this->getJson("/api/catalog/earnings/stats?release_id={$budi->id}")->assertJsonPath('data.by_artist.0.artist', 'Budi')->assertJsonCount(1, 'data.by_artist');
+    }
+
+    public function test_posting_takes_the_withdrawal_lock_of_every_account_it_changes(): void
+    {
+        $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);
+        $this->release($this->other, '222', ['Gamma' => 'IDBBB2600001']);
+        $this->setDefaultShare('100');
+        $locks = new class extends CatalogWithdrawalRepository
+        {
+            public array $accounts = [];
+
+            public function lockAccount(int $ownerId): void
+            {
+                $this->accounts[] = $ownerId;
+            }
+        };
+        $this->app->instance(CatalogWithdrawalRepositoryInterface::class, $locks);
+        $owners = [$this->owner->id, $this->other->id];
+        sort($owners);
+
+        $this->postedImport([$this->row(['isrc' => 'IDBBB2600001']), $this->row()]);
+        $this->assertSame($owners, $locks->accounts);
+
+        // The replacement no longer pays the second account, but still takes its money back.
+        $locks->accounts = [];
+        $this->postedImport([$this->row()]);
+        $this->assertSame($owners, $locks->accounts);
     }
 
     private function setMetadata(CatalogRelease $release, array $releaseLevel, array $track = []): void

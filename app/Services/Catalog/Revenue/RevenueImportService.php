@@ -5,6 +5,7 @@ namespace App\Services\Catalog\Revenue;
 use App\Models\CatalogReportImport;
 use App\Models\CatalogRevenueLine;
 use App\Repositories\Contracts\CatalogRevenueRepositoryInterface;
+use App\Repositories\Contracts\CatalogWithdrawalRepositoryInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\UploadedFile;
@@ -24,6 +25,7 @@ class RevenueImportService
         private readonly CatalogRevenueRepositoryInterface $revenue,
         private readonly DetailsReportParser $parser,
         private readonly RevenueShareService $shares,
+        private readonly CatalogWithdrawalRepositoryInterface $withdrawals,
     ) {}
 
     /** Parse, match and keep the report as a preview. Nothing reaches the ledger until it is posted. */
@@ -196,6 +198,11 @@ class RevenueImportService
             $month = $import->accounted_month->format('Y-m-d');
             $this->revenue->lockAccountedMonth($month);
             $previous = $this->revenue->postedImportForMonth($month, $import->id);
+            // The same lock a withdrawal takes, so none is accepted against a balance this post is about to change.
+            // Ascending order keeps two posts from deadlocking each other.
+            foreach ($this->revenue->affectedOwners($import, $previous) as $owner) {
+                $this->withdrawals->lockAccount($owner);
+            }
             if ($previous) {
                 $this->reverse($previous, $adminId, $month);
                 $this->revenue->updateImport($previous, ['status' => 'superseded']);

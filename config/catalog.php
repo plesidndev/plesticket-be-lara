@@ -19,5 +19,10 @@ return [
         'max_file_kb' => (int) env('CATALOG_REVENUE_MAX_FILE_KB', 51200),
         'tolerance' => '0.000001',
     ],
+    // Creator withdrawals (USD). The minimum can be changed in the admin console.
+    'withdrawals' => [
+        'default_minimum' => '100.00',
+        'proof_max_kb' => 10240,
+    ],
     'min_artwork_px' => (int) env('CATALOG_MIN_ARTWORK_PX', 3000),
 ];

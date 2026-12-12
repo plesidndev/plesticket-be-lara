@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AdminCatalogController;
 use App\Http\Controllers\Api\AdminCatalogRevenueController;
+use App\Http\Controllers\Api\AdminCatalogWithdrawalController;
 use App\Http\Controllers\Api\AdminOperationsController;
 use App\Http\Controllers\Api\AdminOrderController;
 use App\Http\Controllers\Api\AdminSummaryController;
@@ -15,6 +16,7 @@ use App\Http\Controllers\Api\BankController;
 use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\CatalogEarningsController;
 use App\Http\Controllers\Api\CatalogMasterDataController;
+use App\Http\Controllers\Api\CatalogWithdrawalController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CityController;
 use App\Http\Controllers\Api\EoAccountController;
@@ -293,6 +295,11 @@ Route::middleware(['auth:api', EnsureCatalogAccess::class])->prefix('catalog')->
         Route::get('/ledger', [CatalogEarningsController::class, 'ledger']);
         Route::get('/monthly', [CatalogEarningsController::class, 'monthly']);
         Route::get('/stats', [CatalogEarningsController::class, 'stats']);
+        Route::get('/withdrawals/context', [CatalogWithdrawalController::class, 'context']);
+        Route::put('/payout-method', [CatalogWithdrawalController::class, 'savePayoutMethod'])->middleware('throttle:10,1');
+        Route::get('/withdrawals', [CatalogWithdrawalController::class, 'index']);
+        Route::post('/withdrawals', [CatalogWithdrawalController::class, 'store'])->middleware('throttle:10,1');
+        Route::get('/withdrawals/{withdrawal}/proof', [CatalogWithdrawalController::class, 'proof'])->whereUuid('withdrawal');
     });
     Route::get('/{masterType}', [CatalogMasterDataController::class, 'index'])->where('masterType', 'genres|secondary_genres|instruments|labels|languages|territories|timezones|dsps');
     Route::get('/releases', [CatalogController::class, 'index']);
@@ -323,6 +330,22 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
         Route::get('/assets/{asset}', [AdminCatalogController::class, 'download'])->whereUuid('asset');
         Route::get('/submissions/{version}', [AdminCatalogController::class, 'submission'])->whereNumber('version');
         Route::get('/submissions/{version}/export', [AdminCatalogController::class, 'export'])->whereNumber('version')->middleware('throttle:catalog-export');
+    });
+});
+
+// Creator withdrawals: money actions use the payout permissions.
+Route::middleware(['auth:api', 'permission:withdrawals.view', EnsureCatalogAccess::class.':admin'])->prefix('admin/catalog/withdrawals')->group(function () {
+    Route::get('/', [AdminCatalogWithdrawalController::class, 'index']);
+    Route::get('/settings', [AdminCatalogWithdrawalController::class, 'settings']);
+    Route::put('/settings', [AdminCatalogWithdrawalController::class, 'updateSettings'])->middleware('permission:withdrawals.manage');
+    Route::prefix('{withdrawal}')->whereUuid('withdrawal')->group(function () {
+        Route::get('/', [AdminCatalogWithdrawalController::class, 'show']);
+        Route::get('/proof', [AdminCatalogWithdrawalController::class, 'proof']);
+        Route::middleware('permission:withdrawals.manage')->group(function () {
+            Route::post('/process', [AdminCatalogWithdrawalController::class, 'process']);
+            Route::post('/reject', [AdminCatalogWithdrawalController::class, 'reject']);
+            Route::post('/paid', [AdminCatalogWithdrawalController::class, 'paid']);
+        });
     });
 });
 

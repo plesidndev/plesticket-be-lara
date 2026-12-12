@@ -68,6 +68,9 @@ interface CatalogRevenueRepositoryInterface
 
     public function insertLedgerEntries(array $rows): void;
 
+    /** @return list<int> every account whose balance posting this import (and replacing the previous one) changes, ascending */
+    public function affectedOwners(CatalogReportImport $import, ?CatalogReportImport $previous): array;
+
     public function countEntries(CatalogReportImport $import): int;
 
     /**

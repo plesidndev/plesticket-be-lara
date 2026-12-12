@@ -473,6 +473,50 @@ rounded to cents per owner, store and month, so statistics (ten decimals) can di
 | GET | `/earnings/stats` | Filters `from`, `to` (transaction month `YYYY-MM`), `release_id`, and `limit` (default 100, max 500). `{currency, totals, by_month, by_track, by_artist, by_store, by_country, others}`, each figure with `artist_net` and `quantity`; `by_track` also has `release_id`, `track_id`, `release_title`, `track_title`. `by_artist` groups by the release's first primary artist (`artist`, null if none). `by_track`, `by_artist` and `by_country` list the top `limit` by artist Net; `others.by_track`, `others.by_artist` and `others.by_country` (`artist_net`, `quantity`, `count`) sum the rest, and `totals` cover everything |
 | GET | `/releases/{id}` | The release detail also has `revenue: {artist_net, quantity, tracks: [{track_id, quantity, artist_net}]}` |
 
+## Withdrawals
+
+Money is a decimal string in USD with at most two decimals. A request writes a negative `withdrawal` ledger entry at
+once (the money is reserved); rejecting it adds a `reversal` entry that points at it, which can happen only once.
+Posting a report takes the same per-account lock as a withdrawal request, so a request cannot be accepted against a
+balance that a post is changing. Only the detail read returns the full account number; process, reject and paid answer
+with the masked one.
+
+An account can have **one open** withdrawal (`requested` or `processing`) and needs `minimum <= amount <= balance`
+(minimum: USD 100 unless an admin changed it). A negative balance blocks new requests.
+
+Status: `requested -> processing -> paid`, or `requested|processing -> rejected`. Any other change answers 409.
+
+### Creator (under `/api/catalog/earnings`, own account only)
+
+| Method | Path | Body / result |
+|---|---|---|
+| GET | `/withdrawals/context` | `{currency, balance, minimum, has_open, has_payout_method, can_request, blocked_reason, payout_method}`; `blocked_reason` is `open_request`, `below_minimum`, `no_payout_method` or null |
+| PUT | `/payout-method` | `bank_name`, `account_number` (5-34 digits; spaces and dashes are ignored), `account_holder`. The number is encrypted at rest and only returned masked |
+| GET | `/withdrawals` | Own history, newest first (`limit`, `page`) |
+| POST | `/withdrawals` | `amount` (a string) and `request_key` (a UUID per submission); 201 with the new withdrawal, 200 with the earlier one when the same key is sent again, 409 if one is open or the key was used for another amount, 422 otherwise |
+| GET | `/withdrawals/{id}/proof` | The transfer proof, once paid |
+
+A withdrawal is `{id, amount, currency, status, method, bank_name, account_holder, account_number_masked, reason,
+exchange_rate, amount_idr, has_proof, requested_at, processed_at, paid_at, rejected_at}` (timestamps ISO 8601).
+
+### Admin (under `/api/admin/catalog/withdrawals`)
+
+Staff only. Reading needs `withdrawals.view`; every change needs `withdrawals.manage`. These are separate from the
+organizer payout permissions.
+
+| Method | Path | Body / result |
+|---|---|---|
+| GET | `/` | Queue, filters `status`, `q` (owner name or email), `limit`, `page`; rows add `owner {id, name, email}` |
+| GET | `/{id}` | Adds the full `account_number` (nowhere else) |
+| POST | `/{id}/process` | `requested -> processing` |
+| POST | `/{id}/reject` | `reason` (required); returns the money to the balance |
+| POST | `/{id}/paid` | Multipart `exchange_rate` (IDR per USD, up to 4 decimals) and `proof` (PDF, JPG or PNG, 10 MB). Only from `processing`; stores `amount_idr` |
+| GET | `/{id}/proof` | The transfer proof |
+| GET, PUT | `/settings` | `{currency, minimum}` |
+
+Bank details are copied onto each withdrawal, so later edits do not change an open request. Proofs are kept on the
+private catalog disk and are only served through the two authenticated download routes.
+
 ## Genre and language master data
 
 Catalog masters are separate from event categories. Tables: `catalog_genres` and
