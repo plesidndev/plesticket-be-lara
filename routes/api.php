@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AdminCatalogController;
 use App\Http\Controllers\Api\AdminCatalogRevenueController;
+use App\Http\Controllers\Api\AdminCatalogSupportController;
 use App\Http\Controllers\Api\AdminCatalogWithdrawalController;
 use App\Http\Controllers\Api\AdminOperationsController;
 use App\Http\Controllers\Api\AdminOrderController;
@@ -16,9 +17,8 @@ use App\Http\Controllers\Api\BankController;
 use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\CatalogEarningsController;
 use App\Http\Controllers\Api\CatalogMasterDataController;
-use App\Http\Controllers\Api\CatalogWithdrawalController;
-use App\Http\Controllers\Api\AdminCatalogSupportController;
 use App\Http\Controllers\Api\CatalogSupportController;
+use App\Http\Controllers\Api\CatalogWithdrawalController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\CityController;
 use App\Http\Controllers\Api\EoAccountController;
@@ -41,6 +41,7 @@ use App\Http\Controllers\Api\TicketController;
 use App\Http\Controllers\Api\TicketTypeController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\UserPermissionController;
+use App\Http\Controllers\Api\Webhook\BriWebhookController;
 use App\Http\Controllers\Api\Webhook\XenditWebhookController;
 use App\Http\Middleware\EnsureCatalogAccess;
 use Illuminate\Support\Facades\Route;
@@ -225,9 +226,9 @@ Route::post('/webhooks/xendit', XenditWebhookController::class);
 
 // Register these full public URLs with BRI; the signature includes /api.
 Route::prefix('webhooks/bri')->group(function () {
-    Route::post('/snap/v1.0/access-token/b2b', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'token'])->middleware('throttle:60,1');
-    Route::post('/snap/v1.0/transfer-va/notify-payment-intrabank', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'briva']);
-    Route::post('/v1.0/qr-dynamic/qr-mpm-notify', [\App\Http\Controllers\Api\Webhook\BriWebhookController::class, 'qris']);
+    Route::post('/snap/v1.0/access-token/b2b', [BriWebhookController::class, 'token'])->middleware('throttle:60,1');
+    Route::post('/snap/v1.0/transfer-va/notify-payment-intrabank', [BriWebhookController::class, 'briva']);
+    Route::post('/v1.0/qr-dynamic/qr-mpm-notify', [BriWebhookController::class, 'qris']);
 });
 
 // Talent categories — public master data backing the talent category field
@@ -379,6 +380,7 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
         Route::delete('/imports/{import}', [AdminCatalogRevenueController::class, 'destroy'])->whereUuid('import');
         Route::patch('/imports/{import}/lines/{line}', [AdminCatalogRevenueController::class, 'mapLine'])->whereUuid('import')->whereNumber('line');
         Route::post('/imports/{import}/post', [AdminCatalogRevenueController::class, 'post'])->whereUuid('import');
+        Route::get('/accounts', [AdminCatalogRevenueController::class, 'accounts']);
         Route::put('/shares/default', [AdminCatalogRevenueController::class, 'setDefaultShare']);
         Route::put('/shares/accounts/{owner}', [AdminCatalogRevenueController::class, 'setAccountShare'])->whereNumber('owner');
         Route::delete('/shares/accounts/{owner}', [AdminCatalogRevenueController::class, 'clearAccountShare'])->whereNumber('owner');

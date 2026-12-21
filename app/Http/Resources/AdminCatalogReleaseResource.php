@@ -10,6 +10,7 @@ class AdminCatalogReleaseResource extends CatalogReleaseResource
     {
         return array_merge(parent::toArray($request), [
             'user_id' => $this->user_id,
+            'owner' => $this->whenLoaded('owner', fn () => $this->owner?->only(['id', 'name', 'email'])),
             'assigned_admin_id' => $this->assigned_admin_id,
             'distribution' => $this->distribution,
             'allowed_transitions' => array_map(fn ($status) => $status->value, $this->status->next()),

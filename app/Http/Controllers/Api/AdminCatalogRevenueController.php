@@ -104,12 +104,35 @@ class AdminCatalogRevenueController extends Controller
     public function shares(): JsonResponse
     {
         $overview = $this->shares->overview();
+        // Names are only for reading the list; the override itself stays keyed by id.
+        $owners = User::whereKey(array_column($overview['accounts'], 'scope_id'))->get()->keyBy('id');
+        $titles = CatalogRelease::whereKey(array_column($overview['releases'], 'scope_id'))->pluck('title', 'id');
+        foreach ($overview['accounts'] as $share) {
+            $owner = $owners->get((int) $share->scope_id);
+            $share->setAttribute('label', $owner ? $owner->name.' · '.$owner->email : null);
+        }
+        foreach ($overview['releases'] as $share) {
+            $share->setAttribute('label', $titles->get($share->scope_id));
+        }
 
         return $this->success('Revenue shares retrieved.', [
             'default' => $overview['default'] ? new CatalogRevenueShareResource($overview['default']) : null,
             'accounts' => CatalogRevenueShareResource::collection($overview['accounts']),
             'releases' => CatalogRevenueShareResource::collection($overview['releases']),
         ]);
+    }
+
+    /** Accounts that own a release, found by name or email, to set an override for. */
+    public function accounts(Request $request): JsonResponse
+    {
+        $search = $request->validate(['search' => ['required', 'string', 'max:255']])['search'];
+        // '!' escapes the wildcards the same way on every supported database.
+        $term = '%'.strtr(mb_strtolower($search), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+        $accounts = User::whereIn('id', CatalogRelease::query()->select('user_id'))
+            ->where(fn ($query) => $query->whereRaw("lower(name) like ? escape '!'", [$term])->orWhereRaw("lower(email) like ? escape '!'", [$term]))
+            ->orderBy('name')->limit(20)->get();
+
+        return $this->success('Accounts retrieved.', $accounts->map->only(['id', 'name', 'email'])->all());
     }
 
     public function setDefaultShare(Request $request): JsonResponse

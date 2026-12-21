@@ -78,7 +78,7 @@ class CatalogRevenueRepository implements CatalogRevenueRepositoryInterface
         return CatalogReportImport::query()
             ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
             ->when($filters['accounted_month'] ?? null, fn ($query, $month) => $query->where('accounted_month', $month.'-01'))
-            ->latest('created_at')->orderBy('id')->paginate($filters['limit'] ?? 20);
+            ->latest('accounted_month')->latest('created_at')->orderBy('id')->paginate($filters['limit'] ?? 20);
     }
 
     public function postedImportForMonth(string $accountedMonth, string $exceptId): ?CatalogReportImport

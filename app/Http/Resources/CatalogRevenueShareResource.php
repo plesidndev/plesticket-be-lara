@@ -11,6 +11,7 @@ class CatalogRevenueShareResource extends JsonResource
     public function toArray(Request $request): array
     {
         return [
+            'label' => $this->label,
             'scope' => $this->scope, 'scope_id' => $this->scope === 'default' ? null : $this->scope_id,
             'share_pct' => Decimal::ledger((string) $this->share_pct), 'updated_by' => $this->updated_by,
             'updated_at' => $this->updated_at?->toIso8601String(),

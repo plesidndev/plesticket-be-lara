@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\CatalogStatus;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class CatalogRelease extends Model
@@ -18,6 +19,11 @@ class CatalogRelease extends Model
     protected function casts(): array
     {
         return ['metadata' => 'array', 'distribution' => 'array', 'status' => CatalogStatus::class, 'submitted_at' => 'datetime', 'version' => 'integer', 'has_change_request' => 'boolean', 'assigned_admin_id' => 'integer'];
+    }
+
+    public function owner(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'user_id');
     }
 
     public function assets(): HasMany

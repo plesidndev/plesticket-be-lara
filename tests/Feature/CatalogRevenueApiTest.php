@@ -322,6 +322,18 @@ class CatalogRevenueApiTest extends TestCase
         $this->assertDatabaseCount('catalog_ledger_entries', 0);
     }
 
+    public function test_overrides_carry_names_and_accounts_can_be_searched_by_name_or_email(): void
+    {
+        $this->release($this->owner, '8991100000013', ['Langit' => null]);
+        // A second owner: a scalar subquery would pass on SQLite and fail on MySQL and PostgreSQL.
+        $this->release($this->other, '8991100000020', ['Senja' => null]);
+        $this->putJson(self::BASE."/shares/accounts/{$this->owner->id}", ['share_pct' => '80'])->assertOk();
+        $this->getJson(self::BASE.'/shares')->assertJsonPath('data.accounts.0.label', $this->owner->name.' · '.$this->owner->email);
+        $this->getJson(self::BASE.'/accounts?search='.urlencode(mb_strtoupper($this->owner->email)))->assertOk()->assertJsonPath('data.0.id', $this->owner->id)->assertJsonCount(1, 'data');
+        $this->getJson(self::BASE.'/accounts?search='.urlencode('%'))->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson(self::BASE.'/accounts')->assertUnprocessable();
+    }
+
     public function test_the_ledger_cannot_be_updated_or_deleted(): void
     {
         $this->release($this->owner, '111', ['Alpha' => 'IDAAA2600001']);

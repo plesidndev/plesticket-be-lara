@@ -425,8 +425,11 @@ two for shares); it is computed in PHP with bcmath, never with floats or SQL sum
 | PATCH | `/imports/{id}` | `summary_net`: enter or correct the Summary Net total. Preview only |
 | POST | `/imports/{id}/post` | Post to the ledger (see below). 409 if already posted or discarded |
 | DELETE | `/imports/{id}` | Discard a preview: deletes the stored file, then its rows. If the file cannot be deleted the import stays a preview and the call returns 503, so it can be retried. 409 once posted |
+| GET | `/accounts?search=` | Up to 20 accounts that own a release, matched by name or email, for picking an account override (`catalog.manage`) |
 | GET/PUT | `/shares`, `/shares/default` | Read all shares; set the default (`share_pct`, 0–100, up to 2 decimals) |
 | PUT/DELETE | `/shares/accounts/{ownerId}`, `/shares/releases/{releaseId}` | Set or remove an override |
+
+Each override in `GET /shares` carries a readable `label` (account name and email, or release title). `GET /imports` is ordered by accounted month, newest first. The admin release detail carries `owner` (`id`, `name`, `email`).
 
 **Report file.** The `Masters` sheet is read row by row, matching columns by header name. Required: `UPC`, `ISRC`,
 `Track Title`, `Store`, `Territory`, `Transaction Month`, `Accounted Date`, `Currency`, `Gross`, `Net`; `Currency` must

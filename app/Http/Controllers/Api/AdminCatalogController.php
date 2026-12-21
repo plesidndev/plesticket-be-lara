@@ -30,7 +30,7 @@ class AdminCatalogController extends Controller
 
     public function show(string $release): JsonResponse
     {
-        return $this->success('Catalog release retrieved.', new AdminCatalogReleaseResource($this->catalog->show($release, null)));
+        return $this->success('Catalog release retrieved.', new AdminCatalogReleaseResource($this->catalog->show($release, null)->load('owner')));
     }
 
     public function transition(CatalogTransitionRequest $request, string $release): JsonResponse

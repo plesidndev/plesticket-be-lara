@@ -158,6 +158,7 @@ class CatalogApiTest extends TestCase
         $this->postJson("/api/admin/catalog/releases/$id/notes", ['message' => 'PRIVATE-ONERPM-NOTE'])->assertOk();
         $this->patchJson("/api/admin/catalog/releases/$id/assignment", ['assigned_admin_id' => $this->admin->id])->assertOk();
         $this->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.distribution.provider', 'onerpm');
+        $this->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.owner.id', $this->artist->id)->assertJsonPath('data.owner.email', $this->artist->email);
         foreach (["/api/catalog/releases/$id", '/api/catalog/releases', "/api/catalog/releases/$id/submissions/1"] as $url) {
             $response = $this->actingAs($this->artist, 'api')->getJson($url)->assertOk();
             $this->assertStringNotContainsString('onerpm', $response->getContent());
