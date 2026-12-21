@@ -14,6 +14,8 @@ class OrganizerResource extends JsonResource
     public function toArray(Request $request): array
     {
         return [
+            // The payout form posts this id back.
+            'id' => $this->id,
             'uid' => $this->uid,
             'name' => $this->name,
             'email' => $this->email,

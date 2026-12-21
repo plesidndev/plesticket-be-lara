@@ -11,37 +11,39 @@ use App\Enums\PaymentType;
 readonly class PaymentMethod
 {
     public function __construct(
-        public string          $code,
-        public string          $name,
-        public string          $description,
+        public string $code,
+        public string $name,
+        public string $description,
         public PaymentProvider $provider,
-        public PaymentType     $type,
-        public ?string         $channelCode,
-        public ?string         $logoUrl,
-        public float           $feeFlat,
-        public float           $feePercent,
-        public ?int            $minAmount,
-        public ?int            $maxAmount,
-        public bool            $enabled,
-        public array           $extra = [],
+        public PaymentType $type,
+        public ?string $channelCode,
+        public ?string $logoUrl,
+        public float $feeFlat,
+        public float $feePercent,
+        public ?int $minAmount,
+        public ?int $maxAmount,
+        public bool $enabled,
+        public array $extra = [],
     ) {}
 
     public static function fromConfig(array $config): self
     {
         return new self(
-            code:        $config['code'],
-            name:        $config['name'],
+            code: $config['code'],
+            name: $config['name'],
             description: $config['description'] ?? '',
-            provider:    PaymentProvider::from($config['provider']),
-            type:        PaymentType::from($config['type']),
+            provider: PaymentProvider::from($config['provider']),
+            type: PaymentType::from($config['type']),
             channelCode: $config['channel_code'] ?? null,
-            logoUrl:     $config['logo_url'] ?? null,
-            feeFlat:     (float) ($config['fee_flat'] ?? 0),
-            feePercent:  (float) ($config['fee_percent'] ?? 0),
-            minAmount:   isset($config['min_amount']) ? (int) $config['min_amount'] : null,
-            maxAmount:   isset($config['max_amount']) ? (int) $config['max_amount'] : null,
-            enabled:     (bool) ($config['enabled'] ?? false),
-            extra:       $config['account'] ?? [],
+            logoUrl: $config['logo_url'] ?? null,
+            feeFlat: (float) ($config['fee_flat'] ?? 0),
+            feePercent: (float) ($config['fee_percent'] ?? 0),
+            minAmount: isset($config['min_amount']) ? (int) $config['min_amount'] : null,
+            maxAmount: isset($config['max_amount']) ? (int) $config['max_amount'] : null,
+            // A transfer with nowhere to send the money is never offered, whatever the switch says.
+            enabled: (bool) ($config['enabled'] ?? false)
+                && ($config['provider'] !== 'manual' || (filled($config['account']['account_number'] ?? null) && filled($config['account']['account_holder'] ?? null))),
+            extra: $config['account'] ?? [],
         );
     }
 

@@ -10,6 +10,7 @@ use App\Models\PayoutAccount;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -246,6 +247,13 @@ class PayoutService
             throw new InvalidArgumentException('Only an approved payout can be marked paid.');
         }
 
+        // A paid record has to say where the money went.
+        if (blank($payout->account_number)) {
+            // A field error, so the console shows this reason instead of a generic failure.
+            throw ValidationException::withMessages(['bank_reference' => 'The organizer has not added a bank account yet, so this payout cannot be marked paid.']);
+        }
+
+        // find() may have filled the account in from the organizer's profile; this freezes it.
         $payout->update(['status' => PayoutStatus::Paid, 'paid_by' => $payerId, 'paid_at' => now(), 'bank_reference' => $bankReference]);
 
         return $payout->fresh();
@@ -274,6 +282,16 @@ class PayoutService
 
         if (! $payout) {
             throw new RuntimeException('Payout not found.');
+        }
+
+        // An account added after the payout was created is still shown, and saved when it is paid.
+        if (! $payout->status->isFinal() && blank($payout->account_number)
+            && $account = PayoutAccount::where('user_id', $payout->organizer_id)->first()) {
+            $payout->fill([
+                'bank_name' => $account->bank_name,
+                'account_number' => $account->account_number,
+                'account_holder' => $account->account_holder,
+            ]);
         }
 
         return $payout;

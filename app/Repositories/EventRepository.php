@@ -33,6 +33,9 @@ class EventRepository implements EventRepositoryInterface
             });
         }
 
+        // The public lists sell tickets, so an event that has ended drops out of them. Its own page still opens.
+        $query->whereDate('end_date', '>=', now('Asia/Jakarta')->toDateString());
+
         match ($filters['sort'] ?? 'upcoming') {
             'date_desc' => $query->orderByDesc('start_date'),
             'newest' => $query->orderByDesc('created_at'),

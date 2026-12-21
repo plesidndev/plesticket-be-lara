@@ -49,7 +49,7 @@ class OrganizerDirectoryTest extends TestCase
 
         $response = $this->actingAs($this->admin, 'api')->getJson('/api/organizers')->assertOk()
             ->assertJsonCount(2, 'data')
-            ->assertJsonPath('data.0.name', 'Andi')
+            ->assertJsonPath('data.0.name', 'Andi')->assertJsonPath('data.0.id', fn ($id) => is_int($id))
             ->assertJsonPath('data.0.events_count', 2)
             ->assertJsonPath('data.1.name', 'Budi')
             ->assertJsonPath('data.1.events_count', 0)

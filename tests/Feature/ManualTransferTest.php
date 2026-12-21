@@ -9,9 +9,12 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\TicketType;
 use App\Models\User;
+use App\Traits\ApiResponse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 class ManualTransferTest extends TestCase
@@ -74,7 +77,7 @@ class ManualTransferTest extends TestCase
         return Payment::firstOrFail();
     }
 
-    private function uploadProof(): \Illuminate\Testing\TestResponse
+    private function uploadProof(): TestResponse
     {
         return $this->actingAs($this->buyer, 'api')->post(
             "/api/orders/{$this->order->order_number}/payments/proof",
@@ -225,5 +228,58 @@ class ManualTransferTest extends TestCase
 
         $this->actingAs($admin, 'api')->getJson('/api/admin/transfers')->assertForbidden();
         $this->actingAs($this->buyer, 'api')->getJson('/api/admin/transfers')->assertForbidden();
+    }
+
+    public function test_bank_transfer_is_only_offered_when_there_is_an_account_to_pay_into(): void
+    {
+        $codes = fn () => collect($this->getJson('/api/payment-methods')->assertOk()->json('data'))->flatMap(fn (array $group) => $group['methods'])->pluck('code')->all();
+        $this->assertContains('bank_transfer', $codes());
+
+        config()->set('payments.methods', collect(config('payments.methods'))->map(function (array $method) {
+            if ($method['code'] === 'bank_transfer') {
+                $method['account']['account_number'] = null;
+            }
+
+            return $method;
+        })->all());
+
+        $this->assertNotContains('bank_transfer', $codes());
+    }
+
+    public function test_each_method_says_how_long_the_seats_are_held(): void
+    {
+        $methods = collect($this->getJson('/api/payment-methods')->assertOk()->json('data'))->flatMap(fn (array $group) => $group['methods'])->keyBy('code');
+
+        $this->assertSame(60, $methods['bank_transfer']['hold_minutes']);
+    }
+
+    public function test_the_status_column_fits_every_payment_status(): void
+    {
+        // SQLite ignores string lengths, so read the length the latest migration asks for.
+        $migration = file_get_contents(database_path('migrations/2026_12_21_000001_widen_payments_status_column.php'));
+        preg_match("/string\('status', (\d+)\)/", $migration, $match);
+
+        foreach (PaymentStatus::cases() as $status) {
+            $this->assertLessThanOrEqual((int) $match[1], strlen($status->value), $status->value);
+        }
+    }
+
+    public function test_database_errors_never_reach_the_caller(): void
+    {
+        $responder = new class
+        {
+            use ApiResponse;
+
+            public function respond(string $message): JsonResponse
+            {
+                return $this->error($message, 404);
+            }
+        };
+
+        $response = $responder->respond("SQLSTATE[22001]: Data too long for column 'status' (SQL: update `payments`)");
+
+        $this->assertSame(500, $response->getStatusCode());
+        $this->assertStringNotContainsString('payments', $response->getContent());
+        $this->assertSame('Order not found.', $responder->respond('Order not found.')->getData()->message);
     }
 }

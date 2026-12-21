@@ -12,6 +12,7 @@ use App\Models\Order;
 use App\Models\OrganizerMember;
 use App\Models\Payment;
 use App\Models\Payout;
+use App\Models\PayoutAccount;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -181,8 +182,16 @@ class PayoutTest extends TestCase
         $this->actingAs($this->admin, 'api')->postJson("/api/admin/payouts/{$id}/approve")->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
+        // Without a bank account there is nowhere the money can have gone.
+        $this->actingAs($this->admin, 'api')->postJson("/api/admin/payouts/{$id}/pay", ['bank_reference' => 'TRX-1'])->assertStatus(422)->assertJsonValidationErrors('bank_reference');
+
+        // One added afterwards is shown on the approved payout and saved when it is paid.
+        PayoutAccount::create(['user_id' => $this->organizer->id, 'bank_code' => '008', 'bank_name' => 'Bank Mandiri', 'account_number' => '1234567890', 'account_holder' => 'Andi']);
+        $this->actingAs($this->admin, 'api')->getJson("/api/admin/payouts/{$id}")->assertJsonPath('data.status', 'approved')->assertSee('Bank Mandiri');
+
         $this->actingAs($this->admin, 'api')->postJson("/api/admin/payouts/{$id}/pay", ['bank_reference' => 'TRX-1'])->assertOk()
             ->assertJsonPath('data.status', 'paid')->assertJsonPath('data.bank_reference', 'TRX-1');
+        $this->assertSame('Bank Mandiri', Payout::find($id)->bank_name);
 
         // A settled payout is immutable.
         $this->actingAs($this->admin, 'api')->postJson('/api/admin/payouts/cancel', ['id' => $id])->assertStatus(422);
