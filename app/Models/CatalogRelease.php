@@ -26,6 +26,11 @@ class CatalogRelease extends Model
         return $this->belongsTo(User::class, 'user_id');
     }
 
+    public function assignee(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'assigned_admin_id');
+    }
+
     public function assets(): HasMany
     {
         return $this->hasMany(CatalogAsset::class, 'release_id');

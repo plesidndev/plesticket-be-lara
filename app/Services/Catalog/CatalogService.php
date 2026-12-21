@@ -283,7 +283,9 @@ class CatalogService
             }
             if ($next === CatalogStatus::Live) {
                 $deliveries = $this->catalog->deliveries($release);
-                if ($deliveries->isEmpty() || $deliveries->contains(fn ($delivery) => $delivery->status !== 'live')) {
+                // A removed store is no longer part of the distribution, so it does not hold the release back.
+                $remaining = $deliveries->where('status', '!=', 'removed');
+                if ($remaining->isEmpty() || $remaining->contains(fn ($delivery) => $delivery->status !== 'live')) {
                     throw ValidationException::withMessages(['stores' => 'Confirm every selected store is live first. Individual store availability is tracked separately.']);
                 }
             }
@@ -390,12 +392,40 @@ class CatalogService
                 'status' => $data['status'], 'url' => $data['url'] ?? null,
                 'live_at' => $data['status'] === 'live' ? now() : null,
             ]);
-            // A removed/failed store must not leave the release claiming all stores are live.
-            if ($release->status === CatalogStatus::Live && $data['status'] !== 'live') {
+            // A release stays live only while nothing is pending or failed and at least one store carries it.
+            $carried = $this->catalog->deliveries($release)->where('status', 'live')->isNotEmpty();
+            if ($release->status === CatalogStatus::Live && (! in_array($data['status'], ['live', 'removed'], true) || ! $carried)) {
                 $this->catalog->update($release, ['status' => CatalogStatus::ProcessingDistribution]);
                 $this->catalog->activity($release, $adminId, 'status_changed', ['from_status' => 'live', 'to_status' => 'processing_distribution']);
             }
             $this->catalog->activity($release, $adminId, 'store_updated', ['message' => $store.': '.$data['status']]);
+
+            return $this->catalog->details($release);
+        });
+    }
+
+    /** Marks every selected store live at once, leaving the ones staff recorded as removed or failed. */
+    public function deliverAll(string $id, int $adminId, int $version): CatalogRelease
+    {
+        return DB::transaction(function () use ($id, $adminId, $version) {
+            $release = $this->catalog->find($id, null, true);
+            $this->version($release, $version);
+            if (! in_array($release->status, [CatalogStatus::ProcessingDistribution, CatalogStatus::Scheduled, CatalogStatus::Live], true)) {
+                throw new ConflictHttpException('Store updates require a release submitted for distribution.');
+            }
+            $current = $this->catalog->deliveries($release)->keyBy('store');
+            $updated = 0;
+            foreach ($release->metadata['stores'] as $store) {
+                $delivery = $current->get($store);
+                if (in_array($delivery?->status, ['live', 'removed', 'failed'], true)) {
+                    continue;
+                }
+                $this->catalog->delivery($release, $store, ['status' => 'live', 'url' => $delivery?->url, 'live_at' => now()]);
+                $updated++;
+            }
+            if ($updated > 0) {
+                $this->catalog->activity($release, $adminId, 'store_updated', ['message' => $updated.' stores: live']);
+            }
 
             return $this->catalog->details($release);
         });

@@ -52,6 +52,8 @@ Route::get('/health', fn () => response()->json(['status' => 'ok']));
 Route::prefix('auth')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);
     Route::post('/login', [AuthController::class, 'login']);
+    // Public on purpose: the token being exchanged may already have expired. JWT checks its signature and refresh window.
+    Route::post('/refresh', [AuthController::class, 'refresh'])->middleware('throttle:30,1');
 
     Route::middleware('auth:api')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
@@ -335,6 +337,7 @@ Route::middleware(['auth:api', 'permission:catalog.view', EnsureCatalogAccess::c
         Route::patch('/assignment', [AdminCatalogController::class, 'assign'])->middleware('permission:catalog.manage');
         Route::post('/notes', [AdminCatalogController::class, 'note'])->middleware('permission:catalog.manage');
         Route::put('/distribution', [AdminCatalogController::class, 'distribution'])->middleware('permission:catalog.manage');
+        Route::post('/stores/live', [AdminCatalogController::class, 'deliverAll'])->middleware('permission:catalog.manage');
         Route::put('/stores/{store}', [AdminCatalogController::class, 'delivery'])->middleware('permission:catalog.manage');
         Route::get('/assets/{asset}', [AdminCatalogController::class, 'download'])->whereUuid('asset');
         Route::get('/submissions/{version}', [AdminCatalogController::class, 'submission'])->whereNumber('version');

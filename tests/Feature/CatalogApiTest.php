@@ -158,6 +158,7 @@ class CatalogApiTest extends TestCase
         $this->postJson("/api/admin/catalog/releases/$id/notes", ['message' => 'PRIVATE-ONERPM-NOTE'])->assertOk();
         $this->patchJson("/api/admin/catalog/releases/$id/assignment", ['assigned_admin_id' => $this->admin->id])->assertOk();
         $this->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.distribution.provider', 'onerpm');
+        $this->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.assignee.name', $this->admin->name);
         $this->getJson("/api/admin/catalog/releases/$id")->assertJsonPath('data.owner.id', $this->artist->id)->assertJsonPath('data.owner.email', $this->artist->email);
         foreach (["/api/catalog/releases/$id", '/api/catalog/releases', "/api/catalog/releases/$id/submissions/1"] as $url) {
             $response = $this->actingAs($this->artist, 'api')->getJson($url)->assertOk();
@@ -186,7 +187,20 @@ class CatalogApiTest extends TestCase
         $this->putJson("/api/admin/catalog/releases/$id/stores/apple_music", ['version' => 1, 'status' => 'live', 'url' => 'https://music.apple.com/album/example'])->assertOk();
         $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'scheduled', 'version' => 1])->assertOk();
         $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1])->assertOk();
-        $this->putJson("/api/admin/catalog/releases/$id/stores/spotify", ['version' => 1, 'status' => 'removed'])->assertOk()->assertJsonPath('data.status', 'processing_distribution');
+        // Dropping one store keeps the release live on the rest; a failure or losing the last store does not.
+        $this->putJson("/api/admin/catalog/releases/$id/stores/spotify", ['version' => 1, 'status' => 'removed'])->assertOk()->assertJsonPath('data.status', 'live');
+        $this->putJson("/api/admin/catalog/releases/$id/stores/apple_music", ['version' => 1, 'status' => 'removed'])->assertOk()->assertJsonPath('data.status', 'processing_distribution');
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1])->assertUnprocessable();
+
+        $this->putJson("/api/admin/catalog/releases/$id/stores/apple_music", ['version' => 1, 'status' => 'failed'])->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/stores/live", ['version' => 1])->assertOk();
+        $this->assertDatabaseHas('catalog_store_deliveries', ['release_id' => $id, 'store' => 'spotify', 'status' => 'removed']);
+        $this->assertDatabaseHas('catalog_store_deliveries', ['release_id' => $id, 'store' => 'apple_music', 'status' => 'failed']);
+        $this->putJson("/api/admin/catalog/releases/$id/stores/apple_music", ['version' => 1, 'status' => 'pending'])->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/stores/live", ['version' => 1])->assertOk();
+        $this->assertDatabaseHas('catalog_store_deliveries', ['release_id' => $id, 'store' => 'apple_music', 'status' => 'live']);
+        $this->postJson("/api/admin/catalog/releases/$id/status", ['status' => 'live', 'version' => 1])->assertOk();
+        $this->postJson("/api/admin/catalog/releases/$id/stores/live", ['version' => 2])->assertConflict();
     }
 
     public function test_music_video_has_its_own_metadata_assets_and_destinations(): void

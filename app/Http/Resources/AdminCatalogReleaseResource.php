@@ -12,6 +12,7 @@ class AdminCatalogReleaseResource extends CatalogReleaseResource
             'user_id' => $this->user_id,
             'owner' => $this->whenLoaded('owner', fn () => $this->owner?->only(['id', 'name', 'email'])),
             'assigned_admin_id' => $this->assigned_admin_id,
+            'assignee' => $this->whenLoaded('assignee', fn () => $this->assignee?->only(['id', 'name'])),
             'distribution' => $this->distribution,
             'allowed_transitions' => array_map(fn ($status) => $status->value, $this->status->next()),
             'audit' => $this->whenLoaded('activities', fn () => $this->activities->map(fn ($activity) => $activity->only([

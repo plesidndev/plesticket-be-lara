@@ -11,6 +11,7 @@ use App\Services\AuthService;
 use App\Traits\ApiResponse;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
+use Tymon\JWTAuth\Exceptions\JWTException;
 
 class AuthController extends Controller
 {
@@ -45,6 +46,24 @@ class AuthController extends Controller
     public function me(): JsonResponse
     {
         return $this->success('ok', new UserResource(auth('api')->user()));
+    }
+
+    /** Trades a token, even a recently expired one, for a fresh one while the account is still active. */
+    public function refresh(): JsonResponse
+    {
+        try {
+            $token = auth('api')->refresh();
+            $user = auth('api')->setToken($token)->user();
+        } catch (JWTException) {
+            return $this->error('The session can no longer be refreshed.', 401);
+        }
+        if (! $user?->is_active) {
+            auth('api')->logout(true);
+
+            return $this->error('The session can no longer be refreshed.', 401);
+        }
+
+        return $this->success('Session refreshed.', ['token' => $token]);
     }
 
     public function logout(): JsonResponse

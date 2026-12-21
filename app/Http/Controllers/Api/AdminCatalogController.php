@@ -30,7 +30,7 @@ class AdminCatalogController extends Controller
 
     public function show(string $release): JsonResponse
     {
-        return $this->success('Catalog release retrieved.', new AdminCatalogReleaseResource($this->catalog->show($release, null)->load('owner')));
+        return $this->success('Catalog release retrieved.', new AdminCatalogReleaseResource($this->catalog->show($release, null)->load('owner', 'assignee')));
     }
 
     public function transition(CatalogTransitionRequest $request, string $release): JsonResponse
@@ -88,6 +88,13 @@ class AdminCatalogController extends Controller
         ]);
 
         return $this->success('Store delivery updated.', new AdminCatalogReleaseResource($this->catalog->delivery($release, auth('api')->id(), $store, $data)));
+    }
+
+    public function deliverAll(Request $request, string $release): JsonResponse
+    {
+        $data = $request->validate(['version' => ['required', 'integer', 'min:1']]);
+
+        return $this->success('Stores marked live.', new AdminCatalogReleaseResource($this->catalog->deliverAll($release, auth('api')->id(), $data['version'])));
     }
 
     public function download(string $release, string $asset): StreamedResponse

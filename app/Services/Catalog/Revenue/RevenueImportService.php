@@ -101,6 +101,12 @@ class RevenueImportService
         return $this->revenue->lines($this->find($id), $filter, $limit);
     }
 
+    /** An amount without the padding zeros, keeping at least two decimals. */
+    private function readable(mixed $amount): string
+    {
+        return preg_replace('/(\.\d{2}\d*?)0+$/', '$1', Decimal::parse($amount));
+    }
+
     /** Why this import cannot be posted yet, keyed like a validation error; empty when it can. */
     public function blockers(CatalogReportImport $import): array
     {
@@ -111,7 +117,7 @@ class RevenueImportService
         if ($import->summary_net === null) {
             $blockers['summary_net'] = 'The Summary Net total is unknown. Enter the figure shown by ONErpm before posting.';
         } elseif (! Decimal::equalsWithin(Decimal::parse($import->total_net), Decimal::parse($import->summary_net), config('catalog.revenue.tolerance'))) {
-            $blockers['summary_net'] = 'The rows add up to '.Decimal::parse($import->total_net).' but the Summary shows '.Decimal::parse($import->summary_net).'.';
+            $blockers['summary_net'] = 'The rows add up to '.$this->readable($import->total_net).' but the Summary shows '.$this->readable($import->summary_net).'.';
         }
         if (! $this->shares->hasDefault()) {
             $blockers['share'] = 'Set the default artist share before posting.';

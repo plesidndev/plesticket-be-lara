@@ -46,7 +46,7 @@ class AuthService
 
         $user = auth('api')->user();
         if (! $user->is_active) {
-            auth('api')->logout();
+            auth('api')->logout(true);
             throw new AuthenticationException('Account is inactive.');
         }
 
@@ -55,6 +55,6 @@ class AuthService
 
     public function logout(): void
     {
-        auth('api')->logout();
+        auth('api')->logout(true);
     }
 }

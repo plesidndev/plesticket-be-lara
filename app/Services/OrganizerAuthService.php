@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\OrganizerMember;
 use Illuminate\Auth\AuthenticationException;
-use Tymon\JWTAuth\Facades\JWTAuth;
 
 class OrganizerAuthService
 {
@@ -13,14 +12,14 @@ class OrganizerAuthService
         // Scope the longer crew TTL to this guard so it never widens the
         // platform `api` guard's tokens.
         $guard = auth('organizer');
-        $ttl   = config('auth.guards.organizer.ttl');
+        $ttl = config('auth.guards.organizer.ttl');
 
         if ($ttl !== null) {
             $guard->setTTL((int) $ttl);
         }
 
         $token = $guard->attempt([
-            'uid'      => $uid,
+            'uid' => $uid,
             'password' => $password,
         ]);
 
@@ -32,7 +31,7 @@ class OrganizerAuthService
         $member = $guard->user();
 
         if (! $member->is_active) {
-            $guard->logout();
+            $guard->logout(true);
             throw new AuthenticationException('This account is inactive.');
         }
 
@@ -41,6 +40,6 @@ class OrganizerAuthService
 
     public function logout(): void
     {
-        auth('organizer')->logout();
+        auth('organizer')->logout(true);
     }
 }

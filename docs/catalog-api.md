@@ -324,6 +324,7 @@ Paths below are relative to `/api/admin/catalog/releases`.
 | POST | `/{id}/notes` | `message`: internal-only note |
 | PUT | `/{id}/distribution` | Save manual partner submission details |
 | PUT | `/{id}/stores/{store}` | `version`, `status`, `url` (required for live) |
+| POST | `/{id}/stores/live` | `version`. Marks every selected store live, except those recorded as `removed` or `failed`; no URL needed |
 | GET | `/{id}/assets/{assetId}` | Download original asset |
 | GET | `/{id}/submissions/{version}` | Saved submission |
 | GET | `/{id}/submissions/{version}/export` | ZIP of metadata JSON/CSV and original files |
@@ -718,3 +719,11 @@ Apply `php artisan migrate`, then `php artisan db:seed --class=CatalogDspSeeder`
 (or `CatalogMasterDataSeeder`). The initial destinations preserve the previous
 configuration; admins should maintain availability according to the distribution
 team's supported destinations.
+
+## Store status and Live
+
+A release can go `live` when every selected store that is not `removed` is `live`, and at least one is. Once live, removing a store keeps it live; any other non-live status, or removing the last store, returns it to `processing_distribution`.
+
+## Session refresh
+
+`POST /api/auth/refresh` (Bearer token, which may have expired within `JWT_REFRESH_TTL`) returns `{token}`. It refuses deactivated accounts with 401. The previous token stays usable for `JWT_BLACKLIST_GRACE_PERIOD` seconds (default 30) so parallel requests do not fail.
