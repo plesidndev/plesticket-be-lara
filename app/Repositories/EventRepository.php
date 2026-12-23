@@ -39,6 +39,10 @@ class EventRepository implements EventRepositoryInterface
         match ($filters['sort'] ?? 'upcoming') {
             'date_desc' => $query->orderByDesc('start_date'),
             'newest' => $query->orderByDesc('created_at'),
+            // Cheapest active ticket first; events with no active ticket sort last (coalesce, so it runs on MySQL and PostgreSQL). Ties go to the soonest.
+            'price_asc' => $query
+                ->orderByRaw('coalesce((select min(price) from ticket_types where ticket_types.event_id = events.id and ticket_types.is_active = true), 999999999999) asc')
+                ->orderBy('start_date', 'asc'),
             default => $query->orderBy('start_date', 'asc'), // upcoming: soonest first
         };
 
